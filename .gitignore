@@ -1,0 +1,26 @@
+# Runtime state
+data/
+tmp/
+*.log
+__pycache__/
+*.pyc
+
+# Playwright / verification artifacts
+.playwright-mcp/
+*.png
+!docs/media/*.png
+start.pid
+worktrees/*
+**/worktrees/**
+.tickets/
+tests/tmp_price_overrides.json
+AGENTS.local.md
+design/
+.claude/
+.env.local
+
+# Packaging / lint
+.ruff_cache/
+build/
+*.egg-info/
+dist/
