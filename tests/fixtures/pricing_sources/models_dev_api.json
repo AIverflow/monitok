@@ -1,0 +1,29 @@
+{
+ "opencode-go": {
+  "models": {
+   "mimo-v2.6-pro": {
+    "cost": {
+     "input": 0.435,
+     "output": 0.87,
+     "cache_read": 0.003625
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    }
+   },
+   "qwen3.7-max": {
+    "cost": {
+     "input": 2.5,
+     "output": 7.5,
+     "cache_read": 0.5,
+     "cache_write": 3.125
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 65536
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,68 @@
+{
+ "api_version": "v1",
+ "current": [
+  {
+   "offering_id": "opencode:claude-haiku-4-5",
+   "observed_at": "2026-09-11 20h19",
+   "rates": {
+    "cache_read": 0.1,
+    "cache_write": 1.25,
+    "input": 1.0,
+    "output": 5.0
+   },
+   "historical_status": "external",
+   "provider_id": "opencode",
+   "model_id": "claude-haiku-4-5",
+   "is_free": false,
+   "model_name": "Claude Haiku 4.5",
+   "status": null,
+   "removed_at": null,
+   "canonical_model_id": null,
+   "release_date": "2025-10-15",
+   "context": 200000,
+   "output": 64000
+  },
+  {
+   "offering_id": "opencode:claude-opus-4-5",
+   "observed_at": "2026-09-11 20h19",
+   "rates": {
+    "cache_read": 0.5,
+    "cache_write": 6.25,
+    "input": 5.0,
+    "output": 25.0
+   },
+   "historical_status": "external",
+   "provider_id": "opencode",
+   "model_id": "claude-opus-4-5",
+   "is_free": false,
+   "model_name": "Claude Opus 4.5",
+   "status": null,
+   "removed_at": null,
+   "canonical_model_id": null,
+   "release_date": "2025-11-24",
+   "context": 200000,
+   "output": 64000
+  },
+  {
+   "offering_id": "opencode:big-pickle",
+   "observed_at": "2026-09-15 12h39",
+   "rates": {
+    "cache_read": 0.0,
+    "cache_write": 0.0,
+    "input": 0.0,
+    "output": 0.0
+   },
+   "historical_status": "external",
+   "provider_id": "opencode",
+   "model_id": "big-pickle",
+   "is_free": true,
+   "model_name": "Big Pickle",
+   "status": null,
+   "removed_at": null,
+   "canonical_model_id": null,
+   "release_date": "2025-10-17",
+   "context": 200000,
+   "output": 32000
+  }
+ ]
+}

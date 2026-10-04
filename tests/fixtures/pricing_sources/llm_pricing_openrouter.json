@@ -1,0 +1,68 @@
+{
+ "api_version": "v1",
+ "offerings": [
+  {
+   "offering_id": "openrouter:aion-labs/aion-2.0",
+   "stable_model_id": "aion-labs/aion-2.0",
+   "model_name": "aion-labs/aion-2.0",
+   "model_owner_id": "aion-labs",
+   "model_owner_name": "aion-labs",
+   "access_provider_id": "openrouter",
+   "access_provider_name": "OpenRouter",
+   "service_variant": null,
+   "upstream_provider_id": null,
+   "upstream_provider_name": null,
+   "source_created_at": "2026-02-23T21:15:06+00:00",
+   "first_seen_at": "2026-09-12T00:32:20.327950+00:00",
+   "context_length": 131072,
+   "rates": {
+    "cache_read": 0.2,
+    "output": 1.6,
+    "uncached_input": 0.8
+   },
+   "observed_at": "2026-09-12T22:00:02.045148+00:00"
+  },
+  {
+   "offering_id": "openrouter:aion-labs/aion-3.0",
+   "stable_model_id": "aion-labs/aion-3.0",
+   "model_name": "aion-labs/aion-3.0",
+   "model_owner_id": "aion-labs",
+   "model_owner_name": "aion-labs",
+   "access_provider_id": "openrouter",
+   "access_provider_name": "OpenRouter",
+   "service_variant": null,
+   "upstream_provider_id": null,
+   "upstream_provider_name": null,
+   "source_created_at": "2026-07-07T16:51:35+00:00",
+   "first_seen_at": "2026-09-12T00:32:20.275544+00:00",
+   "context_length": 131072,
+   "rates": {
+    "cache_read": 0.75,
+    "output": 6.0,
+    "uncached_input": 3.0
+   },
+   "observed_at": "2026-09-12T22:00:02.045148+00:00"
+  },
+  {
+   "offering_id": "openrouter:aion-labs/aion-2.0",
+   "stable_model_id": "aion-labs/aion-2.0",
+   "model_name": "aion-labs/aion-2.0",
+   "model_owner_id": "aion-labs",
+   "model_owner_name": "aion-labs",
+   "access_provider_id": "openrouter",
+   "access_provider_name": "OpenRouter",
+   "service_variant": null,
+   "upstream_provider_id": null,
+   "upstream_provider_name": null,
+   "source_created_at": "2026-02-23T21:15:06+00:00",
+   "first_seen_at": "2026-09-12T00:32:20.327950+00:00",
+   "context_length": 131072,
+   "rates": {
+    "cache_read": 0.2,
+    "output": 1.6,
+    "uncached_input": 0.8
+   },
+   "observed_at": "2026-09-12T22:00:02.045148+00:00"
+  }
+ ]
+}
