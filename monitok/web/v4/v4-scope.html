@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scope — Monitok</title>
+<link rel="stylesheet" href="/v4/app.css">
+<link rel="stylesheet" href="/v4/filters.css">
+<link rel="stylesheet" href="/v4/blocks.css">
+<style>
+  .dimension-pick { margin-left:12px; font-size:12px; color:var(--muted); text-transform:none; letter-spacing:0; font-weight:400; white-space:nowrap; }
+  .dimension-pick select { margin-left:5px; padding:3px 7px; border:1px solid var(--axis); border-radius:4px; background:var(--surface); color:var(--ink); }
+  /* page-specific: studio */
+  /* breakdowns: two ranked lists in the left half, Spend by app and model card in the right half */
+  .sbm-model { max-width:190px; overflow:hidden; text-overflow:ellipsis; }
+  .bkrow { margin-top:0; }
+  .bks { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); column-gap:22px; }
+  .bk .bt { display:block; font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); margin-bottom:6px; }
+  .bk .br { display:grid; grid-template-columns:8px minmax(0, 1fr) auto 38px; column-gap:7px; align-items:center; padding:3px 0; font-size:12.5px; }
+  .bk .dot { width:8px; height:8px; border-radius:50%; }
+  .bk .bn { color:var(--ink2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bk .ba { font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums; text-align:right; }
+  .bk .bp { color:var(--muted); font-variant-numeric:tabular-nums; text-align:right; font-size:11.5px; }
+  .bk .bb { grid-column:2 / -1; height:4px; border-radius:2px; background:var(--grid); overflow:hidden; margin-top:2px; }
+  .bk .bb b { display:block; height:100%; background:var(--muted); border-radius:2px; opacity:.55; }
+  .bk .none { color:var(--muted); font-size:12px; }
+
+  /* studio */
+  .studio { display:grid; grid-template-columns: 1fr 1fr 1.15fr; gap:12px; }
+  .picks { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px; font-size:12px; color:var(--ink2); }
+  .pick { display:inline-flex; align-items:center; gap:6px; background:var(--raise); border-radius:999px; padding:2px 4px 2px 10px; }
+  .pick button { background:none; border:0; color:var(--muted); cursor:pointer; font-size:14px; padding:0 5px; }
+  .strip { display:grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap:6px; margin-top:12px; }
+  .gl { background:var(--raise); border-radius:4px; padding:6px 8px; cursor:pointer; border:2px solid transparent; }
+  .gl:hover { border-color:var(--axis); }
+  .gl .n { font-size:11px; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .gl .n i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; }
+  .gl .pair { display:grid; grid-template-columns: 34px 1fr 34px 1fr; gap:4px; align-items:center; margin-top:2px; }
+  .gl .s { font-size:11px; color:var(--muted); text-align:center; line-height:1.1; }
+  .gl .s b { display:block; font-size:12px; }
+  details.axes { margin-top:10px; font-size:12px; color:var(--ink2); }
+  details.axes summary { cursor:pointer; color:var(--muted); }
+  details.axes table { border-collapse:collapse; margin-top:6px; width:100%; }
+  details.axes td, details.axes th { padding:3px 8px; border-bottom:1px solid var(--grid); text-align:left; }
+  details.axes th { color:var(--muted); font-weight:500; }
+
+  /* KPI: 12 tiles in 2 rows x 6 (3 columns under 1100 px, 2 under 600 px: app.css). Chart as a background layer under the text; trend pinned top-right
+     (arrow + number only, the comparison detail is in the hover tip). */
+  #kpis { gap:8px; }
+  #kpis .kpi .l::before { content:""; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:var(--group-color); vertical-align:0; }
+  #kpis .kpi { padding:6px 10px 8px; overflow:hidden; min-height:53px; }
+  #kpis .kpi .kt { position:relative; z-index:1; min-width:0; }
+  #kpis .kpi .l { font-size:10.5px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:58px; }
+  #kpis .kpi .v { font-size:15.5px; font-weight:600; line-height:1.3; margin-top:2px; white-space:nowrap; font-variant-numeric:tabular-nums; text-shadow:0 0 4px var(--surface), 0 0 6px var(--surface), 0 0 8px var(--surface); }
+  #kpis .kpi .v small { font-size:11px; font-weight:500; color:var(--warn); margin-left:6px; text-shadow:0 0 3px var(--surface), 0 0 5px var(--surface); }
+  #kpis .kpi svg { position:absolute; left:0; right:0; bottom:0; width:100%; height:26px; z-index:0; }
+  #kpis .kpi .d { position:absolute; top:5px; right:8px; z-index:2; font-size:11px; font-weight:600; line-height:1.25; color:var(--muted); font-variant-numeric:tabular-nums; cursor:help; }
+  #kpis .kpi .d.good { color:var(--good); }
+  #kpis .kpi .d.bad { color:var(--serious); }
+  #kpis .kpi .d.flat { color:var(--muted); font-weight:500; }
+  #kpis .kpi:hover { outline:1px solid var(--axis); }
+  .watch-table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+  .watch-scroll { overflow-x:auto; }
+  .watch-table th, .watch-table td { padding:6px 8px; border-bottom:1px solid var(--grid); text-align:left; white-space:nowrap; }
+  .watch-table th { color:var(--muted); font-weight:500; }
+  .watch-table td { color:var(--ink2); }
+  .watch-table .r { text-align:right; }
+  .watch-table .mdot { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:6px; }
+  .watch-table tbody tr { cursor:pointer; }
+  .watch-table tbody tr:hover, .watch-table tbody tr:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; background:var(--raise); }
+  #emptyNote { margin:0 0 8px; color:var(--muted); font-size:13px; }
+  #emptyNote button { margin-left:8px; }
+  #upd #retry { margin-left:6px; }
+  .watch-table .active { color:var(--warn); font-weight:600; }
+  @media (max-width:700px) { .watch-table { min-width:760px; } }
+</style>
+</head>
+<body data-theme="dark">
+<header></header>
+
+<!-- ======================= SCOPE MODULE ======================= -->
+<div id="scope"></div>
+
+<main id="main">
+  <div class="note-line" id="emptyNote" hidden>No captured calls in this period. <button type="button" id="lastDay">Last 24 h</button></div>
+  <div class="grid kpis" id="kpis" data-block="kpis" data-block-title="KPIs" data-block-noun="KPIs"></div>
+
+  <div class="sec">Breakdowns <span>— where calls and spend go</span></div>
+  <div class="two bkrow" id="bkrow"></div>
+
+  <div class="sec" data-block="watch-errors" data-block-title="Watch list">Watch list <span>- errors grouped into episodes</span></div>
+  <div class="card" id="watchErrors"></div>
+
+
+  <div class="sec">Over time <span id="tlNote"></span>
+    <label class="dimension-pick">Group by <select id="scopeGroupBy"><option value="app">App</option><option value="provider">Provider</option><option value="model">Model</option></select></label>
+  </div>
+  <div class="card" data-block="timeline" data-block-title="Over time">
+    <div class="topn" data-topn="timeline" data-by="calls"></div>
+    <div class="legend" id="legend"></div>
+    <svg id="timeline" width="100%" height="230"></svg>
+  </div>
+  <div class="two">
+    <div class="card"><h3><span id="costModelTitle">Cost by model</span><span class="topn" data-topn="cost-model" data-by="cost"></span></h3><p class="q" id="costModelNote">Where the money went, per time bucket.</p>
+      <svg id="costModel" width="100%" height="200"></svg></div>
+    <div class="card"><h3>Tokens</h3><p class="q">Each line on its own scale (peak = top); hover for real values.</p>
+      <div class="legend" id="legendTok"></div><svg id="tokens" width="100%" height="200"></svg></div>
+  </div>
+
+  <div class="sec" data-block="studio" data-block-noun="studio">Health &amp; Value studio <span>— pick up to 3 models (click a glyph or a dot)</span></div>
+  <div class="card">
+    <div class="picks" id="picks"></div>
+    <div class="studio">
+      <div><h3>Health</h3><p class="q">Observed technical health in this selection: latency, steadiness, speed, errors, cache and slow calls. Outward = better. Performance also depends on workload, including context and output length.</p><svg id="rHealth" width="100%" height="270"></svg></div>
+      <div><h3>Value</h3><p class="q">Cheap list price, low paid price, cached, fast per dollar, little waste.</p><svg id="rValue" width="100%" height="270"></svg></div>
+      <div><h3>Health × Value</h3><p class="q">Compares observed technical health and cost value in this selection. Size = spend.</p><svg id="hvMap" width="100%" height="270"></svg></div>
+    </div>
+    <div class="strip" id="strip"></div>
+    <details class="axes"><summary>How the two scores are built</summary><div id="axesDef"></div></details>
+  </div>
+
+  <div class="sec" data-block="scorecard" data-block-noun="scorecard">Usage scorecard <span>— compare apps or app × model, click a header to sort</span></div>
+  <div id="mx"></div>
+</main>
+<div id="tip"></div>
+
+<script src="/v4/app.js"></script>
+<script src="/v4/filters.js"></script>
+<script src="/v4/blocks.js"></script>
+<script src="/v4/charts/levers.js"></script>
+<script src="/v4/charts/token-dollars.js"></script>
+<script src="/v4/charts/cache-curve.js"></script>
+<script src="/v4/charts/app-model-table.js"></script>
+<script src="/v4/charts/sankey.js"></script>
+<script>
+"use strict";
+// Scope & Health studio page: charts and tables only. Shared core = app.js, filters = filters.js.
+mountHeader({ active: "scope" });
+Object.assign(S, { picks: [] });
+Object.assign(S, { scopeBy: "model" });
+const pageUrlOut = u => {
+  S.picks.length ? u.searchParams.set("picks", S.picks.join(",")) : u.searchParams.delete("picks");
+  S.scopeBy === "model" ? u.searchParams.delete("scopeBy") : u.searchParams.set("scopeBy", S.scopeBy);
+};
+const pageUrlIn = q => {
+  if (q.get("picks")) S.picks = q.get("picks").split(",").slice(0, 3);
+  if (["app", "provider", "model"].includes(q.get("scopeBy"))) S.scopeBy = q.get("scopeBy");
+};
+
+const crosshairSync = (() => {
+  let charts = [];
+  const hide = () => charts.forEach(chart => chart.draw(null));
+  return {
+    reset() { hide(); charts = []; },
+    register(hit, buckets, indexAt, draw) {
+      if (!buckets.length) return;
+      const chart = { buckets: buckets.map(b => b.ts), draw };
+      charts.push(chart);
+      hit.addEventListener("mousemove", ev => {
+        const aligned = charts.every(other => other.buckets.length === chart.buckets.length &&
+          other.buckets.every((ts, i) => ts === chart.buckets[i]));
+        if (!aligned) { hide(); return; }
+        const i = indexAt(ev);
+        charts.forEach(other => other.draw(i));
+      });
+      hit.addEventListener("mouseleave", hide);
+    },
+  };
+})();
+
+// ============================ page ============================
+function renderPage() {
+  crosshairSync.reset();
+  if (!P) { ["kpis", "mx", "strip", "picks"].forEach(id => $(id).innerHTML = "");
+    const none = ["apps", "providers", "models"].find(g => { const s = effective()[g]; return s && !s.length; });
+    $("emptyNote").hidden = true;
+    $("kpis").innerHTML = none ? `<div class="card empty" style="grid-column:1/-1">No ${none} selected. <a href="#" data-reset-group="${none}" onclick="return false">Reset</a></div>`
+      : `<div class="card empty" style="grid-column:1/-1">Nothing selected in one of the groups — pick at least one app, provider and model.</div>`;
+    ["flowcard", "sbm"].forEach(id => { const n = $(id); if (n) n.remove(); }); $("watchErrors").innerHTML = ""; ["timeline", "costModel", "tokens", "rHealth", "rValue", "hvMap"].forEach(id => $(id).innerHTML = ""); ["legend", "legendTok"].forEach(id => $(id).innerHTML = ""); return; }
+  const mm = MEAS[S.measure];
+  $("emptyNote").hidden = !!(P.totals && P.totals.api_calls);
+  $("lastDay").hidden = !S.custom && S.period === "day" && !S.offset;
+  $("scopeGroupBy").value = S.scopeBy;
+  const ranked = [...P.models].filter(m => mm.f(m) > 0 || m.api_calls).sort((a, b) => mm.f(b) - mm.f(a) || b.api_calls - a.api_calls).map(m => m.name);
+  const costRanked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => (b.cost || 0) - (a.cost || 0) || b.api_calls - a.api_calls).map(m => m.name);
+  assignColors(ranked, costRanked);   // colours follow the cost ranking so switching the measure never recolours
+  S.picks = S.picks.filter(n => P.models.some(m => m.name === n));
+  if (!S.picks.length) { const ok = ranked.filter(n => P.models.find(m => m.name === n).api_calls >= 3); S.picks = (ok.length ? ok : ranked).slice(0, 3); }
+  syncUrl();
+  $("costModelTitle").textContent = `Cost by ${S.scopeBy}`;
+  $("costModelNote").textContent = `Spend per time bucket, grouped by ${S.scopeBy} (${topNLabel("cost-model")}).`;
+    kpis(); whereItGoesCard($("bkrow")); chartSpendByModel($("bkrow")); watchErrors(); timeline(); stackedByModel($("costModel"), null, MEAS.cost, 200, S.scopeBy, topN("cost-model")); tokensChart(); studio(); $("mx").innerHTML = ""; chartAppModelTable($("mx"), { bare: true, allowAppView: true });
+  topNFill();
+}
+
+// ---------- KPIs (baseline = previous period, already scoped by the server) ----------
+// One colour rule for every tile: green = better, orange = worse, grey = no judgement or no change.
+// `good` = which direction is better ("up" | "down" | null). Relative tiles show a % change, rate tiles show points (pt).
+function kpis() {
+  const T = P.totals, V = P.previous_period || {}, B = P.daily;
+  const comparison = V.comparison || {};
+  const unavailable = comparison.mode === "unavailable";
+  const basis = comparison.mode === "elapsed" ? "Compared with the previous period (same elapsed time)" : "Compared with the previous period";
+  const prevErr = V.api_calls ? V.errors / V.api_calls : null;
+  const prevFree = V.api_calls ? (V.free_calls || 0) / V.api_calls : null;
+  const prevEst = V.total_cost ? (V.estimated_cost || 0) / V.total_cost : null;
+  const noCalls = !T.api_calls, noCost = !T.cost, DASH = "–";   // a value with a zero denominator is not 0, it is unknown
+  const flat = text => ({ cls: "flat", txt: text });
+  // cur/prev: numbers used for the arrow; show(x): how the tip prints a value
+  const trend = (cur, prev, { good = null, pt = false } = {}) => {
+    if (unavailable) return flat("unavailable");
+    if (prev == null || !isFinite(prev) || cur == null || !isFinite(cur)) return flat("no baseline");
+    if (!pt && prev === 0) {
+      if (cur === 0) return flat("=");
+      const better = good === null ? null : (good === "up") === (cur > 0);
+      return { cls: better === null ? "flat" : better ? "good" : "bad", txt: "new" };
+    }
+    const d = pt ? (cur - prev) * 100 : (cur - prev) / Math.abs(prev);
+    if (pt ? Math.abs(d) < 0.05 : Math.abs(d) < 0.02) return flat("=");
+    const up = d > 0, better = good === null ? null : (good === "up") === up;
+    return { cls: better === null ? "flat" : better ? "good" : "bad", txt: `${up ? "▲" : "▼"} ${pt ? Math.abs(d).toFixed(1) + " pt" : Math.abs(d * 100).toFixed(0) + "%"}` };
+  };
+  const tiles = [
+    { l: "Spend", v: fmt$(T.cost), t: trend(T.cost, V.total_cost, { good: "down" }), prev: V.total_cost, show: fmt$, cur: T.cost, s: B.map(b => b.cost) },
+    { l: "Calls", v: fmtN(T.api_calls), t: trend(T.api_calls, V.api_calls), prev: V.api_calls, show: fmtN, cur: T.api_calls, s: B.map(b => b.api_calls) },
+    { l: "Cache hit", v: noCalls ? DASH : pct(T.cache_hit_rate), t: trend(T.cache_hit_rate, V.cache_hit_rate, { good: "up", pt: true }), prev: V.cache_hit_rate, show: pct, cur: T.cache_hit_rate, s: B.map(b => cacheRate(b)) },
+    { l: "Error rate", v: noCalls ? DASH : pct(T.error_rate), t: trend(T.error_rate, prevErr, { good: "down", pt: true }), prev: prevErr, show: pct, cur: T.error_rate, s: B.map(b => b.api_calls ? b.errors / b.api_calls : null) },
+    // Latency p95: only the average latency is known for the previous period, so the arrow and the curve use the average.
+    { l: "Latency p95", v: noCalls ? DASH : secs(T.p95_latency), t: trend(T.avg_latency, V.avg_latency || null, { good: "down" }), prev: V.avg_latency || null, show: secs, cur: T.avg_latency, name: "Average latency",
+      note: "The curve shows average latency.", s: B.map(b => b.latency_count ? b.latency_sum_s / b.latency_count : null) },
+    { l: "Throughput", v: noCalls ? DASH : Math.round(T.throughput_tok_s || 0) + " tok/s", t: trend(T.throughput_tok_s, V.throughput_tok_s, { good: "up" }), prev: V.throughput_tok_s, show: x => Math.round(x || 0) + " tok/s", cur: T.throughput_tok_s, s: B.map(b => b.throughput_tok_s || null) },
+    // second row. Uncached input = tokens_in only (same meaning for every provider); cache is its own tile above and inside Avg prompt.
+    { l: "Uncached input", v: fmtN(T.tokens_in || 0), t: trend(T.tokens_in, V.tokens_in), prev: V.tokens_in, show: fmtN, cur: T.tokens_in, s: B.map(b => b.tokens_in || 0) },
+    { l: "Output tokens", v: fmtN(T.tokens_out || 0), t: trend(T.tokens_out, V.tokens_out), prev: V.tokens_out, show: fmtN, cur: T.tokens_out, s: B.map(b => b.tokens_out || 0) },
+    { l: "Avg prompt (incl. cache)", v: noCalls ? DASH : fmtN(Math.round(T.avg_prompt_tokens || 0)), t: trend(T.avg_prompt_tokens, V.avg_prompt_tokens), prev: V.avg_prompt_tokens, show: x => fmtN(Math.round(x || 0)), cur: T.avg_prompt_tokens, s: B.map(b => b.api_calls ? b.avg_prompt_tokens : null) },
+    { l: "Cost per call", v: noCalls ? DASH : fmt$(T.cost / T.api_calls), t: trend(T.api_calls ? T.cost / T.api_calls : null, V.api_calls ? V.total_cost / V.api_calls : null, { good: "down" }), prev: V.api_calls ? V.total_cost / V.api_calls : null, show: fmt$, cur: T.api_calls ? T.cost / T.api_calls : null, s: B.map(b => b.api_calls ? b.cost / b.api_calls : null) },
+    { l: "Verified free calls", v: noCalls ? DASH : pct(T.free_rate), t: trend(T.free_rate, prevFree, { good: "up", pt: true }), prev: prevFree, show: pct, cur: T.free_rate, s: B.map(b => b.api_calls ? (b.free_calls || 0) / b.api_calls : null) },
+    { l: "Estimated spend", v: noCost ? DASH : pct((T.estimated_cost || 0) / T.cost), t: trend(T.cost ? (T.estimated_cost || 0) / T.cost : null, prevEst, { pt: true }), prev: prevEst, show: pct, cur: T.cost ? (T.estimated_cost || 0) / T.cost : null,
+      badge: T.unpriced_calls ? `${fmtN(T.unpriced_calls)} unpriced` : "",
+      note: (T.unpriced_calls ? `${fmtN(T.unpriced_calls)} calls without a price (left out of cost). ` : "") + `${fmt$(T.actual_cost || 0)} reported by the provider.`, s: B.map(b => b.cost ? (b.estimated_cost || 0) / b.cost : null) },
+  ];
+  const tipOf = t => {
+    let cmp;
+    if (unavailable) cmp = "Comparison unavailable: the prior calendar period is too short to contain an equal-duration reference.";
+    else if (t.prev == null || !isFinite(t.prev) || t.t.txt === "no baseline") cmp = "No baseline: nothing to compare with in the previous period.";
+    else cmp = `${basis}: ${t.name ? t.name + " " : ""}${t.show(t.prev)} → ${t.show(t.cur)}.`;
+    return `<b>${t.l}</b>: ${t.v}<br>${cmp}${t.note ? "<br>" + t.note : ""}`;
+  };
+  $("kpis").removeAttribute("title");
+  const tile = i => {
+    const t = tiles[i];
+    const latencyCurve = i === 4;
+    const chartLabel = latencyCurve ? `Latency p95: ${t.v}. Curve: average latency across time buckets.` : "";
+    return `<div class="card kpi" data-tile="${i}"><div class="kt"><div class="l">${t.l}</div><div class="v">${t.v}${t.badge ? `<small>${t.badge}</small>` : ""}</div></div><div class="d ${t.t.cls}">${latencyCurve ? "avg " : ""}${t.t.txt}</div><svg id="ks${i}" width="100%" height="26"${latencyCurve ? ` role="img" aria-label="${chartLabel}"` : ""}></svg></div>`;
+  };
+  // Group colour = a dot before the label (Usage c1, Health & cache c7, Cost c4); order: Spend first, 6 columns x 2 rows.
+  const dot = { 0: "var(--c4)", 9: "var(--c4)", 10: "var(--c4)", 11: "var(--c4)", 1: "var(--c1)", 6: "var(--c1)", 7: "var(--c1)", 8: "var(--c1)", 2: "var(--c7)", 3: "var(--c7)", 4: "var(--c7)", 5: "var(--c7)" };
+  const order = [0, 9, 1, 6, 3, 4, 11, 10, 7, 8, 5, 2];
+  $("kpis").innerHTML = order.map(i => tile(i).replace('class="card kpi"', `class="card kpi" style="--group-color:${dot[i]}"`)).join("");
+  document.querySelectorAll("#kpis .kpi").forEach(card => { const t = tiles[Number(card.dataset.tile)]; hover(card, tipOf(t)); card.querySelector(".d").setAttribute("aria-label", tipOf(t).replace(/<br>/g, " ").replace(/<[^>]+>/g, "")); });
+  tiles.forEach((t, i) => spark($("ks" + i), t.s));
+}
+function watchErrors() {
+  const box = $("watchErrors"), groups = [...((P.error_breakdown || {}).top_provider_app || [])];
+  box.innerHTML = "";
+  // No error in the window: hide the title and the card (display only; the block's saved visibility and layout are untouched).
+  const sec = document.querySelector('[data-block="watch-errors"]');
+  [sec, box].forEach(e => { if (e) e.style.display = groups.length ? "" : "none"; });
+  if (!groups.length) return;
+  const age = row => Date.now() - Date.parse(row.last_ts);
+  groups.sort((a, b) => {
+    const activeA = age(a) >= 0 && age(a) < 3600000, activeB = age(b) >= 0 && age(b) < 3600000;
+    return Number(activeB) - Number(activeA) || b.count - a.count || a.app.localeCompare(b.app) ||
+      a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model) || a.status - b.status;
+  });
+  const statusName = status => ({
+    400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden", 404: "Not Found",
+    408: "Request Timeout", 409: "Conflict", 422: "Unprocessable Content", 429: "Too Many Requests",
+    500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
+  }[Number(status)] || `HTTP ${Number(status)}`);
+  const when = ts => fmtDate(new Date(ts), { time: true });
+  // age of the last error: "12 min ago" under 1 h, "3 h ago" under 1 day, then date + time
+  const lastError = row => { const ms = Math.max(0, age(row)); return ms < 3600000 ? `${Math.floor(ms / 60000)} min ago` : ms < 86400000 ? `${Math.floor(ms / 3600000)} h ago` : when(row.last_ts); };
+  box.innerHTML = `<div class="xp-bar"></div><div class="watch-scroll"><table class="watch-table"><thead><tr>
+    <th>App</th><th>Provider</th><th>Model</th><th>HTTP status</th><th class="r">Count</th><th class="r">% of calls</th>
+    <th>First seen</th><th>Last seen</th><th>Last error</th>
+  </tr></thead><tbody>${groups.map(row => {
+    const active = age(row) >= 0 && age(row) < 3600000;
+    const share = Number(row.pair_rate || 0) * 100;
+    const pairPct = share.toFixed(share < 10 ? 1 : 0) + "%";
+    return `<tr tabindex="0" role="link" data-app="${escHtml(row.app)}" data-provider="${escHtml(row.provider)}" data-model="${escHtml(row.model)}" title="Open Health filtered on this app, provider and model">
+      <td>${escHtml(row.app)}</td><td>${escHtml(row.provider)}</td><td title="${escHtml(identityLabel(row.model))}"><span class="mdot" style="background:${modelColor(row.model)}"></span>${escHtml(disp(row.model))}</td><td>${Number(row.status)} ${escHtml(statusName(row.status))}</td>
+      <td class="r">${fmtN(row.count)}</td><td class="r">${pairPct}</td><td>${when(row.first_ts)}</td><td>${when(row.last_ts)}</td>
+      <td class="${active ? "active" : ""}">${lastError(row)}</td></tr>`;
+  }).join("")}</tbody></table></div>`;
+  exportLinks(box.querySelector(".xp-bar"), "watch-list", () => ({
+    cols: [["app", "App"], ["provider", "Provider"], ["model", "Model"], ["http_status", "HTTP status"], ["count", "Count"], ["call_share", "Share of calls (0-1)"],
+      ["first_seen", "First seen (UTC)"], ["last_seen", "Last seen (UTC)"]],
+    rows: groups.map(row => [row.app, row.provider, row.model, Number(row.status), Number(row.count), Number(row.pair_rate || 0), row.first_ts, row.last_ts]) }));
+  const openHealth = row => {
+    const url = new URL(location.href);
+    url.pathname = "/health";
+    url.searchParams.set("apps", row.dataset.app);
+    url.searchParams.set("providers", row.dataset.provider);
+    if (row.dataset.model) url.searchParams.set("models", row.dataset.model);
+    location.href = url.toString();
+  };
+  box.querySelectorAll("tr[data-app]").forEach(row => {
+    row.addEventListener("click", () => openHealth(row));
+    row.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openHealth(row); } });
+  });
+}
+// KPI sparkline: mean-resampled to <= 32 points, smoothed (monotone, no overshoot), thin muted line over a light gradient area.
+// Null buckets (no calls) keep a gap; a point alone between two gaps is drawn as a small dot.
+function spark(svg, vals) {
+  const N = 32, step = Math.max(1, Math.ceil(vals.length / N)), pts = [];
+  for (let i = 0; i < vals.length; i += step) { const g = vals.slice(i, i + step).filter(v => v != null && isFinite(v));
+    pts.push(g.length ? g.reduce((a, b) => a + b, 0) / g.length : null); }
+  const W = svg.clientWidth, H = 26, ok = pts.filter(v => v != null); if (!ok.length) return;
+  const max = Math.max(...ok, 1e-9), n = pts.length, x = i => 3 + i / Math.max(1, n - 1) * (W - 9), y = v => H - 2 - v / max * (H - 7);
+  const runs = []; let cur = [];  // gaps (null) split the line into runs
+  pts.forEach((v, i) => { if (v == null) { if (cur.length) runs.push(cur); cur = []; } else cur.push([x(i), y(v)]); }); if (cur.length) runs.push(cur);
+  const curve = r => r.map((p, k) => { if (!k) return `M${p[0]},${p[1]}`;
+    const q = r[k - 1], dx = (p[0] - q[0]) / 3; return ` C${q[0] + dx},${q[1]} ${p[0] - dx},${p[1]} ${p[0]},${p[1]}`; }).join("");
+  const id = "sg" + svg.id, col = css("--muted");
+  svg.innerHTML = `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".22"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>`;
+  runs.forEach(r => { const d = curve(r);
+    if (r.length > 1) {
+      el("path", { d: d + ` L${r[r.length - 1][0]},${H} L${r[0][0]},${H} Z`, fill: `url(#${id})`, stroke: "none" }, svg);
+      el("path", { d, fill: "none", stroke: col, "stroke-opacity": .9, "stroke-width": 1, "stroke-linecap": "round" }, svg);
+    } else el("circle", { cx: r[0][0], cy: r[0][1], r: 1.3, fill: col, "fill-opacity": .9 }, svg); });
+  const lr = runs[runs.length - 1], last = lr[lr.length - 1];
+  el("circle", { cx: last[0], cy: last[1], r: 2, fill: col, stroke: css("--surface"), "stroke-width": 1.5 }, svg);
+}
+
+// ---------- timeline: stacked columns by model, stacked in SLOT order (adjacent pairs are the validated ones) ----------
+function timeline() {
+  const mm = MEAS.calls;
+  $("tlNote").textContent = `— requests per ${S.custom ? granWord(S.gran) : { h1: "minute", h3: "2 minutes", day: "15 minutes", week: "15 minutes", month: "4 hours" }[S.period] || "bucket"}, by ${S.scopeBy} (${topNLabel("timeline")})`;
+  stackedByModel($("timeline"), $("legend"), mm, 230, S.scopeBy, topN("timeline"));
+}
+function stackedByModel(svg, legend, mm, H, dimension = "model", keep = 10) {
+  svg.innerHTML = ""; const grouped = groupedDaily(dimension, mm), B = grouped.buckets;
+  const named = grouped.entities.sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)).slice(0, keep);
+  const series = named.map(item => ({ n: item.key, label: item.label, c: item.color, v: item.values }));
+  const hasOther = named.length < grouped.entities.length;   // "All" (or fewer entities than N): nothing to group
+  if (hasOther) series.push({ n: null, label: "Other", c: css("--other"), v: B.map((_, i) => Math.max(0, grouped.entities.reduce((a, e) => a + e.values[i], 0) - sum(series, s => s.v[i]))) });
+  if (legend) legend.innerHTML = named.map(item => `<span data-m="${escHtml(item.key)}" style="--c:${item.color}">${escHtml(item.label)}</span>`).join("") + (hasOther && series[series.length - 1].v.some(v => v > 0) ? `<span style="--c:${css("--other")}">Other</span>` : "");
+  if (legend && dimension === "model") legend.querySelectorAll("[data-m]").forEach(s => { s.onmouseenter = () => spotlight(s.dataset.m); s.onmouseleave = () => spotlight(null); });
+  svg.setAttribute("height", H);
+  const W = svg.clientWidth, L = 52, top = 6, Bm = 22, ph = H - Bm - top, n = B.length, sx = (W - L) / n, bw = Math.max(1, Math.min(18, sx - (sx > 4 ? 2 : 0.5)));
+  const tot = B.map((_, i) => sum(series, s => s.v[i])), max = Math.max(...tot, 1e-9), y = v => top + ph - v / max * ph;
+  [0, .5, 1].forEach(f => { el("line", { x1: L, x2: W, y1: y(max * f), y2: y(max * f), stroke: css(f ? "--grid" : "--axis") }, svg); el("text", { x: L - 6, y: y(max * f) + 4, "text-anchor": "end" }, svg).textContent = mm.fmt(max * f); });
+  B.forEach((b, i) => {
+    const x = L + i * sx + (sx - bw) / 2; let acc = 0;
+    const vis = series.filter(s => s.v[i] / max * ph >= 0.6);
+    vis.forEach((s, j) => {
+      const h = s.v[i] / max * ph, y1 = y(acc), y0 = y(acc + s.v[i]), gap = j && h > 3 ? 1 : 0, lastSeg = j === vis.length - 1, r = lastSeg ? Math.min(3, bw / 2, h) : 0;
+      el("path", { d: `M${x},${y1 - gap} V${y0 + r} Q${x},${y0} ${x + r},${y0} H${x + bw - r} Q${x + bw},${y0} ${x + bw},${y0 + r} V${y1 - gap} Z`, fill: s.c, "data-m": s.n }, svg);
+      acc += s.v[i];
+    });
+  });
+  const step = Math.ceil(n / 9); B.forEach((b, i) => { if (i % step === 0) el("text", { x: L + i * sx + sx / 2, y: H - 5, "text-anchor": "middle" }, svg).textContent = tlab(b.ts); });
+  const cross = el("rect", { y: top, height: ph, width: Math.max(1, sx), fill: css("--ink"), opacity: .06, visibility: "hidden", "data-crosshair": "true", "data-count": n }, svg);
+  const hit = el("rect", { x: L, y: top, width: W - L, height: ph, fill: "transparent", "data-crosshair-hit": "true" }, svg);
+  const indexAt = ev => {
+    const bounds = svg.getBoundingClientRect();
+    const x = (ev.clientX - bounds.left) * (svg.clientWidth / bounds.width);
+    const i = Math.max(0, Math.min(n - 1, Math.floor((x - L) / sx)));
+    hit._i = i;
+    return i;
+  };
+  crosshairSync.register(hit, B, indexAt, i => {
+    cross.setAttribute("visibility", i == null ? "hidden" : "visible");
+    if (i != null) { cross.setAttribute("x", L + i * sx); cross.setAttribute("data-index", i); }
+  });
+  zoomBrush(svg, hit, B, indexAt, i => L + i * sx, i => L + (i + 1) * sx, top, ph);   // drag = Custom window; hook-up recipe above zoomBrush in app.js
+  hover(hit, () => { const i = hit._i || 0; return `<b>${tlab(B[i].ts)}</b> · ${mm.fmt(tot[i])}<br>` + series.filter(s => s.v[i] > 0).sort((a, b) => b.v[i] - a.v[i]).slice(0, 9)
+    .map(s => `<span style="color:${s.c}">■</span> ${escHtml(s.label)} ${mm.fmt(s.v[i])}`).join("<br>"); });
+}
+
+$("scopeGroupBy").addEventListener("change", ev => { S.scopeBy = ev.target.value; syncUrl(); if (P) renderPage(); });
+
+// ---------- tokens: input / output / reasoning / cache hit, each line on its own scale ----------
+function tokensChart() {
+  const svg = $("tokens"); svg.innerHTML = ""; const B = P.daily;
+  const agg = (b, k) => sum(b.models || [], m => m[k]);
+  const SER = [
+    { n: "Input", c: css("--c2"), v: B.map(b => agg(b, "tokens_in")), fmt: fmtN },
+    { n: "Output", c: css("--c1"), v: B.map(b => agg(b, "tokens_out")), fmt: fmtN },
+    { n: "Reasoning", c: css("--c4"), v: B.map(b => agg(b, "tokens_reasoning")), fmt: fmtN },
+    { n: "Cache hit", c: css("--good"), v: B.map(b => cacheRate({ tokens_in: agg(b, "tokens_in"), tokens_cache_read: agg(b, "tokens_cache_read"), tokens_cache_hit: agg(b, "tokens_cache_hit"), tokens_cache_write: agg(b, "tokens_cache_write") })), fmt: pct, unit: true },
+  ].filter(x => x.v.some(v => v > 0));
+  $("legendTok").innerHTML = SER.map(x => `<span style="--c:${x.c}">${x.n}</span>`).join("");
+  const W = svg.clientWidth, H = 200, L = 8, top = 6, Bm = 22, ph = H - Bm - top, n = B.length, sx = (W - L) / n;
+  [0, .5, 1].forEach(f => el("line", { x1: L, x2: W, y1: top + ph - f * ph, y2: top + ph - f * ph, stroke: css(f ? "--grid" : "--axis") }, svg));
+  SER.forEach(x => {
+    const mx = x.unit ? 1 : Math.max(...x.v, 1e-9), xs = i => L + i * sx + sx / 2, y = v => top + ph - Math.min(1, v / mx) * ph;
+    let d = "", pen = false, last = null;
+    x.v.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? " L" : " M") + xs(i) + "," + y(v); pen = true; last = [xs(i), y(v)]; });
+    el("path", { d, fill: "none", stroke: x.c, "stroke-width": 1.75, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    if (last) el("circle", { cx: last[0], cy: last[1], r: 3.5, fill: x.c, stroke: css("--surface"), "stroke-width": 2 }, svg);
+  });
+  const step = Math.ceil(n / 6); B.forEach((b, i) => { if (i % step === 0) el("text", { x: L + i * sx + sx / 2, y: H - 5, "text-anchor": "middle" }, svg).textContent = tlab(b.ts); });
+  const cross = el("rect", { y: top, height: ph, width: Math.max(1, sx), fill: css("--ink"), opacity: .06, visibility: "hidden", "data-crosshair": "true", "data-count": n }, svg);
+  const hit = el("rect", { x: L, y: top, width: W - L, height: ph, fill: "transparent", "data-crosshair-hit": "true" }, svg);
+  const indexAt = ev => {
+    const bounds = svg.getBoundingClientRect();
+    const x = (ev.clientX - bounds.left) * (svg.clientWidth / bounds.width);
+    const i = Math.max(0, Math.min(n - 1, Math.floor((x - L) / sx)));
+    hit._i = i;
+    return i;
+  };
+  crosshairSync.register(hit, B, indexAt, i => {
+    cross.setAttribute("visibility", i == null ? "hidden" : "visible");
+    if (i != null) { cross.setAttribute("x", L + i * sx); cross.setAttribute("data-index", i); }
+  });
+  zoomBrush(svg, hit, B, indexAt, i => L + i * sx, i => L + (i + 1) * sx, top, ph);   // drag = Custom window
+  hover(hit, () => { const i = hit._i || 0; return `<b>${tlab(B[i].ts)}</b><br>` + SER.map(x => `<span style="color:${x.c}">■</span> ${x.n} ${x.v[i] == null ? "–" : x.fmt(x.v[i])}`).join("<br>"); });
+}
+
+// ---------- Health & Value studio (scores, axes and glyph live in app.js) ----------
+function pick(n) {
+  if (!n) return; const i = S.picks.indexOf(n);
+  if (i >= 0) S.picks.splice(i, 1); else { S.picks.push(n); if (S.picks.length > 3) S.picks.shift(); }
+  syncUrl(); studio();
+}
+function studio() {
+  const byName = Object.fromEntries(P.models.map(m => [m.name, m]));
+  const picks = S.picks.map(n => byName[n]).filter(Boolean);
+  $("picks").innerHTML = picks.length ? "Comparing " + picks.map((m, i) => `<span class="pick" data-m="${escHtml(m.name)}">${shapeGlyph(i, colorOf(m.name))} ${escHtml(disp(m.name))} <b style="color:var(--ink)">${healthScore(m)}</b>/<b style="color:${valueScore(m) == null ? "var(--muted)" : "var(--ink)"}">${valueScore(m) == null ? "–" : valueScore(m)}</b><button data-unpick="${escHtml(m.name)}" title="remove">×</button></span>`).join("")
+    + `<span style="color:var(--muted)">health / value, out of 100</span>` : `<span style="color:var(--muted)">Pick a model below.</span>`;
+  $("picks").querySelectorAll("[data-unpick]").forEach(b => b.onclick = () => pick(b.dataset.unpick));
+  radar($("rHealth"), HEALTH_AXES, picks);
+  radar($("rValue"), VALUE_AXES, picks);
+  hvMap(picks);
+  // compact glyph strip (smaller than v3's cards): health + value hexagon per model
+  const ms = [...P.models].filter(m => m.api_calls >= 3).sort((a, b) => b.api_calls - a.api_calls).slice(0, 18);
+  $("strip").innerHTML = ms.map(m => { const pi = S.picks.indexOf(m.name), hs = healthScore(m), vs = valueScore(m);
+    return `<div class="gl" data-m="${escHtml(m.name)}" data-pick="${escHtml(m.name)}" style="${pi >= 0 ? `border-color:${colorOf(m.name)}` : ""}">
+      <div class="n">${pi >= 0 ? shapeGlyph(pi, colorOf(m.name)) + " " : `<i style="background:${colorOf(m.name)}"></i>`}${escHtml(disp(m.name))}</div>
+      <div class="pair"><svg width="34" height="34" data-g="h"></svg><div class="s"><b style="color:var(--${scoreCls(hs)[0]})">${hs}</b>health</div>
+      <svg width="34" height="34" data-g="v"></svg><div class="s"><b style="color:${vs == null ? "var(--muted)" : `var(--${scoreCls(vs)[0]})`}">${vs == null ? "–" : vs}</b>value</div></div></div>`; }).join("");
+  $("strip").querySelectorAll(".gl").forEach((g, i) => {
+    const m = ms[i]; glyph(g.querySelector('[data-g="h"]'), HEALTH_AXES.map(a => a[1](m)), healthScore(m)); glyph(g.querySelector('[data-g="v"]'), VALUE_AXES.map(a => a[1](m)), valueScore(m));
+    g.onclick = () => pick(m.name); g.onmouseenter = () => spotlight(m.name); g.onmouseleave = () => spotlight(null);
+  });
+  $("axesDef").innerHTML = `<table><tr><th>Health axis</th><th>Scale</th><th>Value axis</th><th>Scale</th></tr>${HEALTH_AXES.map((a, i) => `<tr><td>${a[0]}</td><td>${a[3]}</td><td>${VALUE_AXES[i][0]}</td><td>${VALUE_AXES[i][3]}</td></tr>`).join("")}</table>
+    <p>Score = 100 − (½ × mean badness + ½ × worst axis): one bad axis is enough to pull a model down. Health uses v2/v3's <code>moneyHealth()</code> unchanged; Value keeps six axes and applies this formula to measurable axes only. Unknown price axes are unavailable. Colour of the score: ● ≥ 70, ▲ 50–69, ✕ &lt; 50.</p>`;
+}
+function radar(svg, AX, picks) {
+  svg.innerHTML = ""; const W = svg.clientWidth, H = 270, cx = W / 2, cy = H / 2 + 4, R = Math.min(W / 2 - 62, H / 2 - 26), n = AX.length;
+  const pt = (i, v) => { const a = -Math.PI / 2 + i / n * 2 * Math.PI; return [cx + Math.cos(a) * R * v, cy + Math.sin(a) * R * v]; };
+  [.25, .5, .75, 1].forEach(f => el("polygon", { points: AX.map((_, i) => pt(i, f).join(",")).join(" "), fill: "none", stroke: css(f === 1 ? "--axis" : "--grid") }, svg));
+  AX.forEach((a, i) => { const [x, y] = pt(i, 1), [lx, ly] = pt(i, 1.16);
+    el("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: css("--grid") }, svg);
+    el("text", { x: lx, y: ly + 4, "text-anchor": Math.abs(lx - cx) < 4 ? "middle" : lx > cx ? "start" : "end", class: "lab" }, svg).textContent = a[0]; });
+  el("text", { x: cx + 3, y: cy - R * .5 - 2, "font-size": 9 }, svg).textContent = "50";
+  picks.forEach((m, k) => {
+    const g = AX.map(a => a[1](m)), c = colorOf(m.name);
+    el("polygon", { points: g.map((v, i) => pt(i, v ?? 0).join(",")).join(" "), fill: c, "fill-opacity": .1, stroke: c, "stroke-width": 2, "stroke-linejoin": "round", "data-m": m.name }, svg);
+    g.forEach((v, i) => { const [x, y] = pt(i, v ?? 0);
+      const mk = marker(svg, SHAPES[k], x, y, 4.5, v == null ? css("--surface") : c, v == null ? c : css("--surface")); mk.setAttribute("data-m", m.name);
+      hover(mk, `<b>${escHtml(disp(m.name))}</b> — ${AX[i][0]}<br>${AX[i][2](m)}<br>${v == null ? "not measurable" : Math.round(v * 100) + " / 100"}`, m.name); });
+  });
+  if (!picks.length) el("text", { x: cx, y: cy, "text-anchor": "middle" }, svg).textContent = "no model picked";
+}
+function hvMap(picks) {
+  const svg = $("hvMap"); svg.innerHTML = ""; const mm = MEAS[S.measure];
+  const W = svg.clientWidth, H = 270, L = 34, B = 26, top = 6, R = 10, pw = W - L - R, ph = H - B - top;
+  const x = v => L + v / 100 * pw, y = v => top + ph - v / 100 * ph;
+  el("rect", { x: x(50), y: y(100), width: x(100) - x(50), height: y(50) - y(100), fill: css("--good"), opacity: .06 }, svg);
+  [0, 50, 100].forEach(v => { el("line", { x1: x(v), x2: x(v), y1: top, y2: top + ph, stroke: css(v === 50 ? "--axis" : "--grid") }, svg); el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: css(v === 50 ? "--axis" : "--grid") }, svg);
+    el("text", { x: x(v), y: H - 10, "text-anchor": "middle" }, svg).textContent = v; el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v; });
+  el("text", { x: L + pw / 2, y: H + 4, "text-anchor": "middle" }, svg).textContent = "health →";
+  el("text", { x: 8, y: top + ph / 2, transform: `rotate(-90 8 ${top + ph / 2})`, "text-anchor": "middle" }, svg).textContent = "value →";
+  [["higher health · higher value", x(99), y(97), "end"], ["higher health · lower value", x(99), y(3), "end"], ["lower health · higher value", x(1), y(97), "start"], ["lower health · lower value", x(1), y(3), "start"]]
+    .forEach(([t, a, b, an]) => el("text", { x: a, y: b + (b < top + 20 ? 10 : -2), "text-anchor": an, class: "qd" }, svg).textContent = t);
+  const ms = [...P.models].filter(m => m.api_calls >= 3), mx = Math.max(1e-9, ...ms.map(mm.f));
+  // others first (gray, emphasis), then the picks on top with their colour + shape (≤3 colours: all-pairs safe)
+  ms.sort((a, b) => S.picks.includes(a.name) - S.picks.includes(b.name)).forEach(m => {
+    const k = S.picks.indexOf(m.name), hs = healthScore(m), vs = valueScore(m), r = 4 + 12 * Math.sqrt(mm.f(m) / mx), vy = vs == null ? 50 : vs;
+    const node = k < 0 ? el("circle", { cx: x(hs), cy: y(vy), r, fill: css("--other"), "fill-opacity": .55, stroke: css("--muted"), "stroke-dasharray": vs == null ? "2 2" : null, "stroke-width": 1.5, "data-m": m.name, style: "cursor:pointer" }, svg)
+      : marker(svg, SHAPES[k], x(hs), y(vy), Math.max(6, r), colorOf(m.name), css("--surface"));
+    if (k >= 0) { node.setAttribute("data-m", m.name); el("text", { x: x(hs) + (hs > 75 ? -r - 6 : r + 6), y: y(vy) + 4, "text-anchor": hs > 75 ? "end" : "start", class: "lab-b", "data-m": m.name }, svg).textContent = disp(m.name).slice(0, 18); }
+    node.addEventListener("click", () => pick(m.name));
+    hover(node, `<b>${escHtml(disp(m.name))}</b> (${escHtml(m.provider)})<br>health ${hs} · value ${vs == null ? "unavailable (unknown price axes)" : vs}<br>${mm.name.toLowerCase()} ${mm.fmt(mm.f(m))}<br><span style="color:var(--muted)">click to ${k >= 0 ? "remove from" : "add to"} the comparison</span>`, m.name);
+  });
+}
+
+bootScope();
+</script>
+</body>
+</html>
