@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Money — Monitok</title>
+<link rel="stylesheet" href="/v4/app.css">
+<link rel="stylesheet" href="/v4/filters.css">
+<link rel="stylesheet" href="/v4/blocks.css">
+<style>
+  /* money charts: one marker line per chart, filled in by its section */
+  .dimension-pick { margin-left:12px; font-size:12px; color:var(--muted); text-transform:none; letter-spacing:0; font-weight:400; white-space:nowrap; }
+  .dimension-pick select { margin-left:5px; padding:3px 7px; border:1px solid var(--axis); border-radius:4px; background:var(--surface); color:var(--ink); }
+  /* subscription limits (limits.js): kept compact, next to Burn-up */
+  #limitsCard .q { margin-bottom:5px; }
+  .limit-lines { margin:0 0 6px; font-size:12px; line-height:1.55; font-variant-numeric:tabular-nums; }
+  .limit-win { white-space:nowrap; margin-left:5px; }
+  .limit-win svg { display:inline-block; vertical-align:0; }
+  .limit-who, .limit-read { color:var(--muted); white-space:nowrap; }
+  .limit-who { display:inline-block; min-width:44px; font-weight:600; }
+</style>
+</head>
+<body data-theme="dark">
+<header></header>
+<div id="scope"></div>
+
+<main id="main">
+  <div id="money">
+    <div class="sec">Where the money goes <label class="dimension-pick">Group by <select id="moneyGroupBy"><option value="app">App</option><option value="provider">Provider</option><option value="model">Model</option></select></label></div>
+    <div class="two" id="row-spend"></div>
+    <div class="two" id="row-burnup"></div>
+    <div class="sec">Where the cost comes from <span>— which token type makes the bill: share of tokens against share of cost</span></div>
+    <div id="tokenGridRow"></div>
+    <div class="sec">Cache savings <span>— what you pay per 1M prompt tokens as more of the prompt comes from cache</span></div>
+    <div class="two" id="cacheMiniRow"></div>
+    <div id="cacheDocRow"></div>
+    <div class="sec">Price, health and activity <span>— price against speed, volume and health, and when you work</span></div>
+    <div class="two" id="row-d"></div>
+    <div class="two" id="row-f"></div>
+    <div class="sec">Why the cost changed <span>— this period against the one before, split into causes</span></div>
+    <div class="two" id="billWaterfallRow"></div>
+    <div class="sec">Savings levers <span>— what a 10% change in usage would save</span></div>
+    <div class="two" id="leversRow"></div>
+    <div class="sec">Spend breakdown <span>— the Group by choice at the top, and app against model</span></div>
+    <div class="two" id="row-breakdown"></div>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script src="/v4/app.js"></script>
+<script src="/v4/filters.js"></script>
+<script src="/v4/blocks.js"></script>
+<script src="/v4/charts/sankey.js"></script>
+<script src="/v4/charts/spend.js"></script>
+<script src="/v4/charts/app-model-heatmap.js"></script>
+<script src="/v4/charts/speed-price.js"></script>
+<script src="/v4/charts/price-volume.js"></script>
+<script src="/v4/charts/health-value.js"></script>
+<script src="/v4/charts/burnup.js"></script>
+<script src="/v4/charts/when-you-work.js"></script>
+<script src="/v4/charts/levers.js"></script>
+<script src="/v4/charts/token-dollars.js"></script>
+<script src="/v4/charts/cache-curve.js"></script>
+<script src="/v4/charts/bill-waterfall.js"></script>
+<script src="/v4/charts/limits.js"></script>
+<script>
+"use strict";
+// Money page: charts only. Shared core = app.js, filters = filters.js. Each chart lives in its own marker block.
+mountHeader({ active: "money" });
+Object.assign(S, { moneyBy: "model" });
+const pageUrlOut = u => S.moneyBy === "model" ? u.searchParams.delete("moneyBy") : u.searchParams.set("moneyBy", S.moneyBy);
+const pageUrlIn = q => { if (["app", "provider", "model"].includes(q.get("moneyBy"))) S.moneyBy = q.get("moneyBy"); };
+
+// Each chart is a function chartX(box) in v4/charts/<name>.js: it appends ONE card to `box` (spend appends two, one per box it is given) and draws from P.
+// Order inside a row = call order below (whereItGoesCard prepends). ROWS = page order. In row-burnup the right column stays empty without limit reads.
+const ROWS = ["row-spend", "row-burnup", "tokenGridRow", "cacheMiniRow", "cacheDocRow", "row-d", "row-f", "billWaterfallRow", "leversRow", "row-breakdown"];
+function renderPage() {
+  ROWS.forEach(id => $(id).innerHTML = "");
+  $("moneyGroupBy").value = S.moneyBy;
+  if (!P) { $("row-spend").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nothing selected in one of the groups — pick at least one app, provider and model.</div>`; return; }
+  const ranked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => b.cost - a.cost || b.api_calls - a.api_calls).map(m => m.name);
+  assignColors(ranked);
+  const box = id => $(id);
+  whereItGoesCard(box("row-spend"));
+  chartSpend(box("row-spend"), box("row-breakdown"));
+  chartBurnup(box("row-burnup"));
+  chartLimits(box("row-burnup"));   // adds nothing when the window holds no limit read
+  chartTokenDollarsGrid(box("tokenGridRow"));
+  chartCacheMini(box("cacheMiniRow"));
+  chartCacheCurve(box("cacheMiniRow"), { id: "cacheCurveTop", title: "Price paid vs cache share, top models", topBlock: "cache-curve-top", choices: "8,16", rowsLike: "cache-cells" });
+  chartCacheDoc(box("cacheDocRow"));
+  chartSpeedPrice(box("row-d"));
+  chartPriceVolume(box("row-d"));
+  chartHealthValue(box("row-f"));
+  chartWhenYouWork(box("row-f"));
+  chartBillWaterfall(box("billWaterfallRow"));
+  chartBillTable(box("billWaterfallRow"));
+  chartLevers(box("leversRow"));
+  chartLeversTable(box("leversRow"));
+  chartAppModelHeatmap(box("row-breakdown"));
+  topNFill();
+}
+
+$("moneyGroupBy").addEventListener("change", ev => { S.moneyBy = ev.target.value; syncUrl(); if (P) renderPage(); });
+
+bootScope();
+</script>
+</body>
+</html>
