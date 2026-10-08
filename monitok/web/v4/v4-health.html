@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Health — Monitok</title>
+<link rel="stylesheet" href="/v4/app.css">
+<link rel="stylesheet" href="/v4/filters.css">
+<link rel="stylesheet" href="/v4/blocks.css">
+</head>
+<body data-theme="dark">
+<header></header>
+<div id="scope"></div>
+
+<main id="main">
+  <div id="health">
+    <div class="sec">Errors and provider health <span>— what needs attention</span></div>
+    <div class="two" id="row-a"></div>
+    <div id="limitAlertsRow"></div>
+    <div class="sec">Latency and context <span>— how requests behave</span></div>
+    <div class="two" id="row-b"></div>
+    <div class="sec">Timing and cache <span>— how they change over time</span></div>
+    <div class="two" id="row-c"></div>
+    <div class="sec">Speed and predictability</div>
+    <div class="two" id="row-d"></div>
+    <div class="sec">Per model</div>
+    <div id="row-e"></div>
+    <div id="row-f"></div>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script src="/v4/app.js"></script>
+<script src="/v4/filters.js"></script>
+<script src="/v4/blocks.js"></script>
+<script src="/v4/charts/provider-health.js"></script>
+<script src="/v4/charts/latency-range.js"></script>
+<script src="/v4/charts/context-size.js"></script>
+<script src="/v4/charts/errors-over-time.js"></script>
+<script src="/v4/charts/bubble-timeline.js"></script>
+<script src="/v4/charts/cache-hit.js"></script>
+<script src="/v4/charts/quadrant-a.js"></script>
+<script src="/v4/charts/quadrant-b.js"></script>
+<script src="/v4/charts/report-cards.js"></script>
+<script src="/v4/charts/levers.js"></script>
+<script src="/v4/charts/token-dollars.js"></script>
+<script src="/v4/charts/cache-curve.js"></script>
+<script src="/v4/charts/app-model-table.js"></script>
+<script src="/v4/charts/limits.js"></script>
+<script>
+"use strict";
+// Health page: charts only. Shared core = app.js, filters = filters.js. Each chart lives in v4/charts/<name>.js.
+mountHeader({ active: "health" });
+
+const ROWS = ["row-a", "row-b", "row-c", "row-d", "row-e", "row-f", "limitAlertsRow"];
+function renderPage() {
+  ROWS.forEach(id => $(id).innerHTML = "");
+  if (!P) { $("row-a").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nothing selected in one of the groups — pick at least one app, provider and model.</div>`; return; }
+  const ranked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => b.cost - a.cost || b.api_calls - a.api_calls).map(m => m.name);
+  assignColors(ranked);
+  const box = id => $(id);
+  chartProviderHealth(box("row-a"));
+  chartErrorsOverTime(box("row-a"));
+  chartLatencyRange(box("row-b"));
+  chartBubbleTimeline(box("row-b"));
+  chartCacheHit(box("row-c"));
+  chartContextSize(box("row-c"));
+  chartQuadrantA(box("row-d"));
+  chartQuadrantB(box("row-d"));
+  chartReportCards(box("row-e"));
+  chartAppModelTable(box("row-f"));
+  chartLimitAlerts(box("limitAlertsRow"));   // adds nothing without a limit read or an alert
+}
+
+bootScope();
+</script>
+</body>
+</html>
