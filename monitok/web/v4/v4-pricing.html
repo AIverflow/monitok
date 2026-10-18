@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pricing — Monitok</title>
+<link rel="stylesheet" href="/v4/app.css">
+<style>
+  .bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:14px 0 10px; font-size:13px; color:var(--ink2); }
+  .bar select, .bar input[type=text], .rate, .rdate { background:var(--surface); color:var(--ink); border:1px solid var(--axis); border-radius:4px; padding:4px 8px; font:inherit; font-size:13px; }
+  .bar input[type=text] { width:220px; }
+  .bar label { display:flex; align-items:center; gap:5px; cursor:pointer; }
+  .bar .n { margin-left:auto; color:var(--muted); }
+  #msg { min-height:20px; font-size:13px; margin-bottom:6px; } #msg.err { color:var(--crit); } #msg.ok { color:var(--good); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--muted); font-weight:600; font-size:12px; padding:6px 8px; border-bottom:1px solid var(--axis); white-space:nowrap; cursor:pointer; user-select:none; }
+  th.r, td.r { text-align:right; font-variant-numeric:tabular-nums; }
+  th.sorted::after { content:" \25BE"; } th.sorted.asc::after { content:" \25B4"; }
+  td { padding:5px 8px; border-bottom:1px solid var(--grid); white-space:nowrap; }
+  tr.unpriced td:first-child { box-shadow:inset 3px 0 var(--warn); }
+  td.m { white-space:normal; word-break:break-all; max-width:280px; }
+  .rate { width:78px; text-align:right; } .rdate { width:130px; }
+  .src { padding:1px 7px; border-radius:9px; background:var(--raise); font-size:12px; }
+  .src.manual { background:var(--accent); color:#fff; } .src.unknown { background:var(--warn); color:#000; }
+  td button { background:var(--raise); color:var(--ink); border:1px solid var(--axis); border-radius:4px; padding:3px 9px; cursor:pointer; font-size:12px; }
+  td button.save.dirty { background:var(--accent); color:#fff; border-color:var(--accent); }
+  td button:disabled { opacity:.35; cursor:default; }
+  .hintp { color:var(--muted); font-size:12px; margin-top:10px; }
+  td.gapw { color:var(--warn); font-weight:600; }
+</style>
+</head>
+<body data-theme="dark">
+<header></header>
+<main id="main">
+  <div class="card" id="srcs" style="margin-bottom:12px"></div>
+  <div class="bar">
+    <label>Provider <select id="fprov"></select></label>
+    <label>Family <select id="ffam"></select></label>
+    <label><input type="checkbox" id="funp"> Unpriced only</label>
+    <input type="text" id="fq" placeholder="search provider / model">
+    <span class="n" id="count"></span><span id="xport"></span>
+  </div>
+  <div id="msg"></div>
+  <div class="card" style="overflow-x:auto"><table id="tbl"><thead></thead><tbody></tbody></table></div>
+  <div class="hintp">Rates are USD per 1M tokens. Override = exact provider + model as captured; empty date = whole history, else calls on/after that UTC date. Free = all rates 0. Reset deletes the override. A verified OpenRouter charge is never overridden. Changes apply immediately, no restart.</div>
+</main>
+<div id="tip"></div>
+
+<script src="/v4/app.js"></script>
+<script>
+"use strict";
+// Pricing page: v4 header (period tabs, time nav, theme) but no apps/models scope bar; own client-side filters.
+mountHeader({ active: "pricing" });
+S.period = "week";
+const COLS = [["provider", "Provider"], ["model", "Model"], ["calls", "Calls", 1], ["unpriced_calls", "Unpriced calls", 1], ["tokens_in", "In tok", 1], ["tokens_out", "Out tok", 1], ["tokens_cache", "Cache tok", 1],
+  ["cost", "Cost", 1], ["errors", "Errors", 1], ["rate_in", "In $/M", 1], ["rate_out", "Out $/M", 1], ["rate_cache", "Cache $/M", 1], ["gap", "Gap vs real", 1], ["source", "Source"], ["eff", "Effective from"], ["act", ""]];
+const F = { prov: "", fam: "", unp: false, q: "" };
+let ROWS = [], SORT = ["cost", -1], DIRTY = false, GAP_DAYS = 30;
+// Gap vs real: pricing_status.rate_gaps.rows joined to price rows by provider + model.
+const gapTip = () => `Our rate vs the cost OpenRouter reported, last ${GAP_DAYS} days (only models with reported costs)`;
+const msg = (t, cls) => { $("msg").textContent = t || ""; $("msg").className = cls || ""; };
+
+function syncUrl() {
+  const u = new URL(location.href); writeWindow(u);
+  history.replaceState(null, "", u);
+  syncHeaderLinks();
+}
+async function load(quiet) {
+  if (quiet && DIRTY) return;
+  const q = winParams();
+  $("upd").classList.add("busy");
+  try {
+    const r = await fetch("/api/prices?" + q); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status);
+    const d = await r.json(); const gaps = (d.pricing_status && d.pricing_status.rate_gaps) || {}, byKey = new Map();
+    GAP_DAYS = gaps.days || GAP_DAYS;
+    for (const g of gaps.rows || []) byKey.set(g.provider + "\n" + g.model, g);
+    ROWS = d.prices.map(r => { const g = byKey.get(r.provider + "\n" + r.model) || null;
+      return { ...r, gapRow: g, gap: g && !g.unpriced ? g.gap_pct : null }; });
+    renderSources(d.pricing_status); if (S.custom && d.meta.period) S.period = d.meta.period; renderTimeNav(d.meta); DIRTY = false;
+    $("upd").textContent = "updated " + fmtTime(new Date());
+    fillFilters(); render();
+  } catch (e) { msg("Load failed: " + e.message, "err"); }
+  $("upd").classList.remove("busy");
+}
+function renderSources(st) {
+  const NAMES = { openrouter: "OpenRouter", nous: "Nous Portal", opencode: "OpenCode (models.dev)", anthropic: "Anthropic (models.dev)", openai: "OpenAI (models.dev)" };
+  const box = $("srcs"), when = t => t ? t.replace("T", " ").replace("Z", " UTC") : "never";
+  if (!st) { box.hidden = true; return; }
+  box.hidden = false;
+  if (!st.enabled) { box.innerHTML = `<h3>Price sources</h3><p class="q">Auto-pricing off: catalogs are not fetched.</p>`; return; }
+  box.innerHTML = `<h3>Price sources</h3>` + Object.entries(st.sources).map(([k, s]) => {
+    const live = s.recent_errors.filter(e => !e.resolved).length;
+    const state = !s.attempted ? "no attempt yet" : live ? `<span style="color:var(--crit)">${live} recent error${live === 1 ? "" : "s"}</span>` : "ok";
+    const errs = s.recent_errors.length ? `<details style="margin:2px 0 0 12px"><summary style="cursor:pointer;color:var(--muted)">Recent errors (${s.recent_errors.length})</summary>`
+      + s.recent_errors.slice().reverse().map(e => `<div style="font-size:12px;word-break:break-all"><span style="color:var(--muted)">${escHtml(when(e.ts))}${e.resolved ? " (resolved)" : ""}</span> ${escHtml(e.error)}</div>`).join("") + `</details>` : "";
+    return `<div style="padding:4px 0"><b>${NAMES[k] || escHtml(k)}</b> &middot; ${state} &middot; <span style="color:var(--muted)">last success ${escHtml(when(s.last_ok))}, last try ${escHtml(when(s.last_try))}</span>${errs}</div>`;
+  }).join("");
+}
+function fillFilters() {
+  const opt = (sel, vals, cur) => { sel.innerHTML = `<option value="">All</option>` + vals.map(v => `<option${v === cur ? " selected" : ""}>${escHtml(v)}</option>`).join(""); };
+  opt($("fprov"), [...new Set(ROWS.map(r => r.provider))].sort(), F.prov);
+  opt($("ffam"), [...new Set(ROWS.map(r => family(r.model)))].sort(), F.fam);
+}
+const visible = () => ROWS.filter(r => (!F.prov || r.provider === F.prov) && (!F.fam || family(r.model) === F.fam) && (!F.unp || r.unpriced_calls > 0)
+  && (!F.q || (r.provider + " " + r.model).toLowerCase().includes(F.q.toLowerCase())));
+const num = v => v == null ? "" : String(v);
+function render() {
+  $("tbl").tHead.innerHTML = "<tr>" + COLS.map(([k, l, r]) => `<th data-k="${k}"${k === "gap" ? ` title="${escHtml(gapTip())}"` : ""} class="${r ? "r " : ""}${SORT[0] === k ? "sorted" + (SORT[1] > 0 ? " asc" : "") : ""}">${l}</th>`).join("") + "</tr>";
+  const nv = v => v == null ? -Infinity : v;   // missing numbers sort first (rates, gap)
+  const rows = visible().sort((a, b) => { const x = a[SORT[0]], y = b[SORT[0]]; const c = typeof x === "string" || typeof y === "string" ? String(x ?? "").localeCompare(String(y ?? "")) : (nv(x) > nv(y) ? 1 : nv(x) < nv(y) ? -1 : 0); return c * SORT[1]; });
+  $("count").textContent = rows.length + " of " + ROWS.length + " models";
+  const gapText = r => r.gapRow ? (r.gapRow.unpriced ? "unpriced" : (r.gap > 0 ? "+" : "") + r.gap.toFixed(1) + " %") : "";
+  exportLinks($("xport"), "prices", () => {
+    const cols = COLS.filter(c => c[0] !== "act").map(([k, l]) => [k, l.replace(/ \$\/M$/, " (USD per 1M tokens)").replace(/^Cost$/, "Cost (USD)").replace(/^Gap vs real$/, "Gap vs real (%)")]);
+    return { cols, rows: rows.map(r => { const o = r.override;
+      return [r.provider, r.model, r.calls, r.unpriced_calls || 0, r.tokens_in, r.tokens_out, r.tokens_cache, r.cost, r.errors || 0,
+        o ? o.in : r.rate_in, o ? o.out : r.rate_out, o ? o.cache_read : r.rate_cache, r.gapRow ? (r.gapRow.unpriced ? "unpriced" : r.gap) : "", r.source, o && o.effective_from ? o.effective_from : ""]; }) };
+  });
+  $("tbl").tBodies[0].innerHTML = rows.map(r => { const i = ROWS.indexOf(r), o = r.override, gt = gapText(r), gc = r.gapRow && r.gapRow.alert ? "gapw" : "";
+    return `<tr data-i="${i}" class="${r.unpriced_calls > 0 ? "unpriced" : ""}"><td>${escHtml(r.provider)}</td><td class="m">${escHtml(r.model)}</td>
+    <td class="r">${fmtN(r.calls)}</td><td class="r">${fmtN(r.unpriced_calls || 0)}</td><td class="r">${fmtN(r.tokens_in)}</td><td class="r">${fmtN(r.tokens_out)}</td><td class="r">${fmtN(r.tokens_cache)}</td>
+    <td class="r">${fmt$(r.cost)}${r.unpriced_calls ? ` <span title="${escHtml(r.unpriced_calls)} unpriced calls" style="color:var(--warn)">*</span>` : ""}</td><td class="r">${escHtml(r.errors || "")}</td>
+    <td><input class="rate ri" type="number" min="0" step="any" value="${escHtml(num(o ? o.in : r.rate_in))}" placeholder="–"></td>
+    <td><input class="rate ro" type="number" min="0" step="any" value="${escHtml(num(o ? o.out : r.rate_out))}" placeholder="–"></td>
+    <td><input class="rate rc" type="number" min="0" step="any" value="${escHtml(num(o ? o.cache_read : r.rate_cache))}" placeholder="–"></td>
+    <td class="r ${gc}">${escHtml(gt)}</td>
+    <td><span class="src ${escHtml(r.source)}">${escHtml(r.source)}</span></td>
+    <td><input class="rdate" type="date" value="${escHtml(o && o.effective_from ? o.effective_from : "")}" title="UTC date; empty = whole history"></td>
+    <td><button class="save">Save</button> <button class="free">Free</button> <button class="reset"${o ? "" : " disabled"}>Reset</button></td></tr>`; }).join("");
+}
+async function api(method, body) {
+  const r = await fetch("/api/price-overrides", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || "HTTP " + r.status); return d;
+}
+async function act(tr, kind) {
+  const r = ROWS[+tr.dataset.i], q = c => tr.querySelector(c);
+  try {
+    if (kind === "reset") await api("DELETE", { provider: r.provider, model: r.model });
+    else {
+      const free = kind === "free", v = c => free ? 0 : (q(c).value.trim() === "" ? NaN : Number(q(c).value));
+      const body = { provider: r.provider, model: r.model, in: v(".ri"), out: v(".ro"), cache_read: v(".rc") };
+      if (![body.in, body.out, body.cache_read].every(x => Number.isFinite(x) && x >= 0)) throw new Error("rates must be numbers >= 0");
+      if (q(".rdate").value) body.effective_from = q(".rdate").value;
+      await api("POST", body);
+    }
+    msg((kind === "reset" ? "Override removed: " : "Saved: ") + r.provider + " / " + r.model, "ok"); DIRTY = false; await load();
+  } catch (e) { msg(e.message, "err"); }
+}
+$("tbl").addEventListener("click", ev => {
+  const th = ev.target.closest("th"); if (th && th.dataset.k !== "act" && th.dataset.k !== "eff") { SORT = [th.dataset.k, SORT[0] === th.dataset.k ? -SORT[1] : (["provider", "model", "source"].includes(th.dataset.k) ? 1 : -1)]; return render(); }
+  const b = ev.target.closest("button"); if (b && !b.disabled) act(b.closest("tr"), b.className.split(" ")[0]);
+});
+$("tbl").addEventListener("input", ev => { DIRTY = true; const s = ev.target.closest("tr").querySelector(".save"); s.classList.add("dirty"); });
+$("fprov").onchange = e => { F.prov = e.target.value; render(); };
+$("ffam").onchange = e => { F.fam = e.target.value; render(); };
+$("funp").onchange = e => { F.unp = e.target.checked; render(); };
+$("fq").oninput = e => { F.q = e.target.value; render(); };
+
+// boot: period (default week) + offset from the URL
+{ const q = new URL(location.href).searchParams;
+  restoreWindow(q);
+  if (q.get("unpriced") === "1") { F.unp = true; $("funp").checked = true; } }
+syncHeaderLinks();
+seg("period", "p", S.custom ? null : S.period, p => { zoomClear(); S.custom = null; S.period = p; S.offset = 0; syncUrl(); renderTimeNav(null); load(); });
+mountCustomPicker(c => { zoomClear(); S.custom = c; syncUrl(); renderTimeNav(null); load(); });
+const nav = d => { S.offset = Math.max(0, S.offset + d); syncUrl(); renderTimeNav(null); load(); };
+$("tprev").onclick = () => nav(1); $("tnext").onclick = () => nav(-1);
+$("tdate").onchange = e => { const o = offsetForDate(e.target.value, S.period); if (o === S.offset) return; S.offset = o; syncUrl(); renderTimeNav(null); load(); };
+bindTheme();
+renderTimeNav(null); load(); setInterval(() => load(true), 60000);
+</script>
+</body>
+</html>
