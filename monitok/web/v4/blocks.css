@@ -1,0 +1,89 @@
+/* v4 per-block show/hide. Pairs with blocks.js (see its header for the model). */
+.blk-ctl { font-size:11px; line-height:1.4; display:flex; align-items:center; gap:2px; }
+.blk-name { font-style:normal; color:var(--muted); }
+.blk-btn { background:none; border:0; padding:1px 5px; border-radius:4px; color:var(--muted); font-size:11px; cursor:pointer; white-space:nowrap; }
+.blk-btn:hover, .blk-btn:focus-visible { color:var(--accent); background:var(--raise); }
+.blk-btn[hidden] { display:none; }
+.blk-gear { background:none; border:0; padding:1px 6px; border-radius:4px; color:var(--muted); font-size:14px; line-height:1; cursor:pointer; }
+.blk-gear:hover, .blk-gear:focus-visible { color:var(--ink); background:var(--raise); }
+/* card: a small "hide" in the top-right corner; hidden = thin bar "<title> (hidden)   show" */
+.card > .blk-ctl { position:absolute; top:5px; right:8px; z-index:3; }
+.card > .blk-ctl .blk-name { display:none; }
+.card > .blk-ctl + h3, .card > .blk-ctl + .legend { padding-right:30px; }
+.card.blk-off { align-self:start; padding-top:5px; padding-bottom:5px; }
+.card.blk-off > .blk-ctl { position:static; display:flex; align-items:center; justify-content:flex-end; gap:6px; }
+.blk-ctl .blk-name { margin-right:auto; }
+.card.blk-off > .blk-ctl .blk-name { display:inline; }
+.card.blk-off { overflow:hidden; }
+/* hidden content is out of flow but keeps the card's content width, so charts measure the same and need no re-render on show */
+.card.blk-off > :not(.blk-ctl) { position:absolute; top:0; left:16px; width:calc(100% - 32px); height:0 !important; margin:0 !important; visibility:hidden; pointer-events:none; overflow:hidden; }
+.blk-gone { visibility:hidden; height:0 !important; min-height:0 !important; margin:0 !important; padding:0 !important; border:0 !important; overflow:hidden !important; }
+/* two-column row with a hidden card: bar and neighbour each take the full row, so no tall empty hole is left under the bar */
+.two:has(> .card.blk-off) > .card { grid-column:1 / -1; }
+/* section heading (.sec): the button sits on the heading line, its content collapses */
+.sec > .blk-ctl { float:right; display:flex; align-items:center; gap:4px; margin-left:12px; text-transform:none; letter-spacing:0; font-weight:400; }
+/* plain container (KPI row): own control row above it */
+.blk-row { display:flex; align-items:center; justify-content:space-between; min-height:20px; margin:-6px 0 3px; }
+.blk-row { justify-content:flex-end; }
+.blk-row.blk-is-off { background:var(--surface); border-radius:4px; padding:3px 8px 3px 12px; margin:0; min-height:26px; }
+/* "show all blocks" sits before the filters button, which keeps the right edge */
+#blkReset { margin-left:auto; }
+#blkReset + .toggle, #blkReset[hidden] + .toggle { margin-left:0; }
+#blkReset[hidden] + .toggle { margin-left:auto; }
+
+/* settings dialog (blocks.js openDialog) */
+.blk-scrim { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:40; }
+.blk-dlg { position:fixed; z-index:41; background:var(--pop); color:var(--ink); border:1px solid var(--axis); border-radius:4px; box-shadow:0 10px 30px rgba(0,0,0,.55); padding:12px 14px; font-size:12.5px; overflow:auto; }
+.blk-dlg h4 { margin:0 0 10px; font-size:13px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.blk-x { background:none; border:0; color:var(--muted); cursor:pointer; font-size:15px; border-radius:4px; }
+.blk-x:hover, .blk-x:focus-visible { color:var(--ink); background:var(--raise); }
+.blk-r { display:grid; grid-template-columns:76px 1fr; align-items:center; gap:8px; margin:7px 0; }
+.blk-lab { color:var(--muted); }
+.blk-dlg .seg { width:max-content; }
+.blk-dlg .seg button { font-size:12px; padding:3px 11px; }
+.blk-dlg hr { border:0; border-top:1px solid var(--grid); margin:10px 0; }
+.blk-list { max-height:180px; overflow:auto; margin:4px 0 0; display:flex; flex-direction:column; }
+.blk-li { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:none; border:0; color:var(--ink2); padding:3px 6px; border-radius:3px; cursor:pointer; font-size:12.5px; }
+.blk-li:hover, .blk-li:focus-visible { background:var(--raise); }
+.blk-li.me { background:var(--raise); color:var(--ink); }
+.blk-li.hid span { color:var(--muted); text-decoration:line-through; }
+.blk-li small { margin-left:auto; color:var(--muted); }
+.blk-foot { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:10px; }
+.blk-foot.end { justify-content:flex-end; }
+.blk-b { background:none; border:1px solid var(--axis); color:var(--ink2); border-radius:4px; padding:3px 10px; cursor:pointer; font-size:12px; }
+.blk-b:hover, .blk-b:focus-visible { color:var(--ink); background:var(--raise); }
+.blk-b.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+.blk-b.dng { border-color:var(--serious); color:var(--serious); }
+.blk-lnk { color:var(--accent); margin-left:auto; font-size:12px; }
+.blk-lnk[hidden], .blk-confirm[hidden] { display:none; }
+.blk-confirm { margin-top:8px; padding:8px; border:1px solid var(--serious); border-radius:4px; color:var(--ink2); }
+.blk-arrows { display:inline-grid; grid-template-columns:repeat(3, 26px); grid-template-rows:repeat(2, 22px); gap:2px; vertical-align:middle; }
+.blk-arrows button { background:var(--raise); border:1px solid var(--axis); color:var(--ink2); border-radius:3px; cursor:pointer; padding:0; font-size:12px; }
+.blk-arrows button:hover:not(:disabled), .blk-arrows button:focus-visible { color:var(--ink); border-color:var(--ink2); }
+.blk-arrows button:disabled { opacity:.3; cursor:default; }
+.blk-arrows .up { grid-column:2; grid-row:1; } .blk-arrows .left { grid-column:1; grid-row:2; } .blk-arrows .down { grid-column:2; grid-row:2; } .blk-arrows .right { grid-column:3; grid-row:2; }
+.blk-pos { color:var(--muted); margin-left:10px; font-size:11.5px; }
+.blk-dlg .seg button:disabled { opacity:.4; cursor:default; }
+/* two-column rows: swap the two cards / make a card take the whole row (blocks.js layout; wide screens only, a narrow page is one column anyway) */
+@media (min-width:901px) {
+  .two[data-blk-swap] > .card:nth-child(1) { order:2; }
+  .two[data-blk-swap] > .card:nth-child(2) { order:1; }
+  .two[data-blk-full] > .card { grid-column:1 / -1; }
+}
+
+/* header Layout button + layouts panel */
+.layoutbtn { background:none; border:1px solid var(--axis); border-radius:4px; color:var(--ink2); padding:5px 11px; cursor:pointer; font-size:13px; }
+.layoutbtn:hover, .layoutbtn:focus-visible { background:var(--raise); color:var(--ink); }
+.blk-lp .blk-cur { margin:0 0 8px; color:var(--ink2); }
+.blk-lp .blk-cur b { color:var(--ink); }
+.blk-mod { color:var(--warn); }
+.blk-warn { margin:0 0 8px; padding:6px 8px; border:1px solid var(--warn); border-radius:4px; color:var(--warn); }
+.blk-sls { max-height:200px; overflow:auto; margin:4px 0 0; }
+.blk-sl { display:grid; grid-template-columns:1fr auto auto auto; align-items:center; gap:6px; padding:3px 4px; border-radius:3px; }
+.blk-sl.me { background:var(--raise); }
+.blk-sl .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink); }
+.blk-sl small { color:var(--muted); font-size:11px; }
+.blk-empty { color:var(--muted); padding:4px; }
+.blk-save { display:flex; gap:6px; margin-top:4px; }
+.blk-save input { flex:1; min-width:0; background:var(--raise); border:1px solid var(--axis); border-radius:4px; color:var(--ink); padding:3px 8px; font:inherit; }
+.blk-b:disabled, .blk-save input:disabled { opacity:.4; cursor:default; }
