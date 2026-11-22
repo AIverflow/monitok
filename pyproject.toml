@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monitok"
+dynamic = ["version"]
+description = "Token and cost monitor for LLM API traffic captured by mitmproxy"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.optional-dependencies]
+cli = ["rich>=13"]
+dev = ["rich>=13", "pytest>=8", "pytest-xdist>=3", "playwright>=1.40", "ruff>=0.6"]
+
+[project.scripts]
+monitok = "monitok.main:main"
+
+[tool.setuptools]
+packages = ["monitok"]
+
+[tool.setuptools.dynamic]
+version = {attr = "monitok.__version__"}
+
+[tool.setuptools.package-data]
+monitok = ["web/**/*"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["F"]
