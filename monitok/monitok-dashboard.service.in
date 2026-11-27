@@ -1,0 +1,14 @@
+[Unit]
+Description=Monitok dashboard
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@REPO@/monitok/start.sh unit-run
+Restart=always
+RestartSec=2
+StandardOutput=append:@REPO@/tmp/dashboard.log
+StandardError=append:@REPO@/tmp/dashboard.log
+
+[Install]
+WantedBy=default.target
