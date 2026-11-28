@@ -2,13 +2,28 @@
 
 # Monitok
 
-Monitok is a token and cost monitor for your LLM traffic. It has three parts:
+Monitok shows where your LLM spend goes and how your models behave. A local proxy (mitmproxy) captures the LLM API calls of your apps, and local web pages chart them. It runs on Linux with systemd, in Python's standard library, with no database.
+
+It keeps metadata only (time, model, token counts, latency, status), never prompts or responses. It has three parts:
 
 - **Capture:** a local mitmproxy logs every LLM API call. It keeps per-call metadata only (time, host, path, app, model, token counts, latency, status, a short fingerprint of the key), never prompts or responses.
 - **Pricing:** collected rates turn tokens into cost. Costs are estimates, not a bill ([why a cost can be wrong](docs/pricing.md#why-a-cost-can-be-wrong)).
 - **Dashboard:** local web pages with detailed charts of spend, usage and model health. The server keeps every call in RAM and re-reads all logs at start: about 400-500 MB for 6 months of heavy use (~670k calls), so plan RAM as history grows.
 
 Everything stays on your machine, unless you turn on the [OpenTelemetry export](docs/capture-reference.md#opentelemetry-export). Monitok runs on Linux; contributions and ports to other systems are welcome.
+
+### What you see
+
+Four pages, all local. Chart names are the card titles in the UI.
+
+- **`/` (Scope):** KPI cards, Where it goes (app to provider to model flow), Spend by app and model, Watch list (errors grouped into episodes), Over time, Cost by model, Tokens, Health & Value studio, Usage scorecard.
+- **`/money`:** Spend over time, Spend by model (or by app or provider), App × model cost, Burn-up, Subscription limits (Claude and Codex windows), Token share vs cost share, Cache discount, Price paid vs cache share, Speed × price, Price × volume, When you work, Why the cost changed, Savings levers.
+- **`/health`:** Provider health, Errors over time, Latency range per model, Bubble timeline, Cache hit per model, Context size per call, Model report cards, Subscription limit alerts.
+- **`/pricing`:** the rate used for every model, with manual overrides when a rate is wrong.
+
+Costs are estimates, except the cost OpenRouter reports in its answers.
+
+Terminal view: `python3 -m monitok cli --period day`.
 
 ## System capture
 
@@ -114,17 +129,6 @@ monitok cli --period day
 - The dashboard listens on `127.0.0.1` only.
 - The local API has no authentication: anything that can reach `127.0.0.1:8487` can read it and change price overrides. A request whose `Host` is not a loopback name (or the bound host) is refused, so a web page cannot reach it by DNS rebinding.
 - Old log days are gzipped at dashboard start (`MONITOK_GZIP_AFTER_DAYS`, default 7). `MONITOK_PURGE_AFTER_DAYS` deletes them (off by default).
-
-## What you get
-
-| Page | Shows |
-|---|---|
-| `/` (Scope) | Cost and tokens per model, which apps use which models, health and value of each model |
-| `/money` | App → provider → model flow, spend over time, ranked by model, app by model heat map, burn-up against an even pace; subscription limit windows when the logs hold them |
-| `/health` | Latency, errors, cache hits and context size per model and provider; subscription limit format alerts |
-| `/pricing` | The rate used for every model, with manual overrides when a rate is wrong |
-
-Terminal view: `python3 -m monitok cli --period day`.
 
 ## Learn more
 
