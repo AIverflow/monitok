@@ -207,7 +207,7 @@
       <div class="blk-foot"><button type="button" class="blk-b" data-act="reset-block">Reset this block</button><button type="button" class="blk-b dng" data-act="reset-page">Reset this page\u2026</button>
         <a href="#" class="blk-lnk" data-act="layouts"${BLK.openLayouts ? "" : " hidden"}>All layouts\u2026</a></div>
       <div class="blk-confirm" hidden>Resets every block on this page: visibility, order, width, Top N.<div class="blk-foot"><button type="button" class="blk-b" data-act="no">No</button><button type="button" class="blk-b dng" data-act="yes">Yes, reset page</button></div></div>
-      <div class="blk-foot end"><button type="button" class="blk-b" data-act="cancel">Cancel</button><button type="button" class="blk-b pri" data-act="save">Save</button></div>`;
+      <div class="blk-foot end"><button type="button" class="blk-b" data-act="cancel">Cancel</button><button type="button" class="blk-b${dlg.dirty ? " pri" : ""}" data-act="save">Save</button></div>`;
   }
   function openDialog(el, opener) {
     if (dlg) closeDialog(true);

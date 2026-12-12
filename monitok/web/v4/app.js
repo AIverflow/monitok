@@ -119,6 +119,16 @@ const topN = (block, dflt = TOPN_DEFAULT) => { const v = topNChosen(block); retu
 const topNLabel = block => { const n = topN(block); return n === Infinity ? "all, no Other" : `Top ${n} + Other`; };
 // drop one page's choices (back to the default), used by the block settings "Reset this page"
 function topNResetPage(page) { Object.keys(topNState).filter(k => k.startsWith(page + ":")).forEach(k => delete topNState[k]); topNSave(); }
+// Chart switches kept across reloads: ONE localStorage key `v4.chartPrefs` = {"<chart>": {switch: value}}.
+// chartPrefs(chart, defaults, allowed) -> state object; a stored value outside `allowed[switch]` falls back to the default. chartPrefsSave(chart, st) after each click.
+const CHART_PREFS_KEY = "v4.chartPrefs";
+const chartPrefsAll = () => { try { const m = JSON.parse(localStorage.getItem(CHART_PREFS_KEY) || "{}"); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; } catch (e) { return {}; } };
+function chartPrefs(chart, dflt, allowed = {}) {
+  const got = chartPrefsAll()[chart] || {}, st = { ...dflt };
+  for (const k of Object.keys(dflt)) if (k in got && (!allowed[k] || allowed[k].includes(got[k]))) st[k] = got[k];
+  return st;
+}
+function chartPrefsSave(chart, st) { try { const m = chartPrefsAll(); m[chart] = { ...st }; localStorage.setItem(CHART_PREFS_KEY, JSON.stringify(m)); } catch (e) { /* storage blocked: this page load only */ } }
 function topNFill(root = document) {
   root.querySelectorAll(".topn[data-topn]").forEach(box => {
     const dflt = +box.dataset.default || TOPN_DEFAULT, choices = box.dataset.choices ? box.dataset.choices.split(",").map(Number) : TOPN_CHOICES.includes(dflt) ? TOPN_CHOICES : [dflt, ...TOPN_CHOICES];

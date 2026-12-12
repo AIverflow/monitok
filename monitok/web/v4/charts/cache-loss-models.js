@@ -8,11 +8,12 @@ const CLM_TOP = 8, CLM_MIN_BREAKS = 10;
 
 function chartCacheLossModels(box) {
   const card = document.createElement("div"); card.className = "card"; card.id = "cacheLossModels"; box.appendChild(card);
-  card.innerHTML = `<h3>Models that lose the most</h3>
-    <details class="gen-expl"><summary class="q">Which models re-send the most because of cache breaks?</summary><p class="q">Per model, what its partial and miss breaks re-sent, split by cause. Expired = idle longer than the cache TTL (5 min, or 1 h for a 1 h write). Prompt changed = the previous call was recent, so the prompt itself changed. No previous call = nothing earlier in the window. Tokens = re-sent tokens, $ = extra cost, % = re-sent share of all the model's prompt tokens (models under ${CLM_MIN_BREAKS} breaks left out). Label = total and number of breaks.</p></details>
-    <div class="clm-ctl" style="display:flex;gap:14px;flex-wrap:nowrap;white-space:nowrap;align-items:center;font-size:12px;color:var(--muted);margin:6px 0"></div><div class="clm-chart"></div>`;
-  const ctl = card.querySelector(".clm-ctl"), host = card.querySelector(".clm-chart");
-  const st = { m: "tok" };
+  const keep = topN("cache-loss", CLM_TOP);
+  card.innerHTML = `<h3 style="white-space:nowrap">Models that lose the most<span class="topn clm-ctl" style="gap:8px"></span><span class="topn" data-topn="cache-loss" data-by="measure" data-default="8" data-choices="8,16"></span></h3>
+    <details class="gen-expl"><summary class="q">Which models re-send the most?<span class="clm-leg" style="float:right;margin-left:12px;display:inline-flex;gap:10px"></span></summary><p class="q">Per model, what its partial and miss breaks re-sent, split by cause. Expired = idle longer than the cache TTL (5 min, or 1 h for a 1 h write). Prompt changed = the previous call was recent, so the prompt itself changed. No previous call = nothing earlier in the window. Tokens = re-sent tokens, $ = extra cost, % = re-sent share of all the model's prompt tokens (models under ${CLM_MIN_BREAKS} breaks left out). Label = total and number of breaks.</p></details>
+    <div class="clm-chart"></div>`;
+  const ctl = card.querySelector(".clm-ctl"), leg = card.querySelector(".clm-leg"), host = card.querySelector(".clm-chart");
+  const st = chartPrefs("cacheLossModels", { m: "tok" }, { m: Object.keys(CLM_MEAS) });
   const tb = P && P.cache_break_models, ix = k => tb ? tb.cols.indexOf(k) : -1;
   // cache_break_models names the model without its prefix; series rows carry the prefixed name (colour, label, prompt tokens).
   const full = prefixedModel;
@@ -32,15 +33,16 @@ function chartCacheLossModels(box) {
   }
   const promptOf = m => prompt.get(m.key) || 0;
   const draw = () => {
-    ctl.innerHTML = `<span>Measure <span class="seg">${Object.entries(CLM_MEAS).map(([k, l]) => `<button data-m="${k}" class="${st.m === k ? "on" : ""}">${l}</button>`).join("")}</span></span>`
-      + CLM_CAUSES.map(([, l, c]) => `<span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${c};margin-right:4px"></i>${l}</span>`).join("");
+    ctl.innerHTML = `<span><span class="seg">${Object.entries(CLM_MEAS).map(([k, l]) => `<button data-m="${k}" class="${st.m === k ? "on" : ""}">${l}</button>`).join("")}</span></span>`;
+    leg.innerHTML = CLM_CAUSES.map(([, l, c]) => `<span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${c};margin-right:4px"></i>${l}</span>`).join("");
     ctl.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { st.m = b.dataset.m; draw(); });
+    chartPrefsSave("cacheLossModels", st);
     host.innerHTML = "";
     const pick = (o, mode) => mode === "usd" ? o.extra : o.resent;
     const fv = st.m === "usd" ? fmt$ : st.m === "pct" ? (v => (v * 100 >= 10 ? Math.round(v * 100) : Math.round(v * 1000) / 10) + "%") : fmtN;
     const val = m => st.m === "pct" ? pick(m, "tok") / (promptOf(m) || Infinity) : pick(m, st.m);
     const rows = [...byModel.values()].filter(m => st.m !== "pct" || (m.n >= CLM_MIN_BREAKS && promptOf(m) > 0))
-      .map(m => ({ m, v: val(m) })).sort((a, b) => b.v - a.v || a.m.key.localeCompare(b.m.key)).slice(0, CLM_TOP);
+      .map(m => ({ m, v: val(m) })).sort((a, b) => b.v - a.v || a.m.key.localeCompare(b.m.key)).slice(0, keep);
     if (!rows.length || !(rows[0].v > 0)) { host.innerHTML = `<div class="empty">${byModel.size ? `No model with ${CLM_MIN_BREAKS} breaks or more.` : "No cache break in this window."}</div>`; return; }
     const W = Math.max(300, host.clientWidth || 600), bh = 24, T = 4, L = 170, R = 110, pw = Math.max(40, W - L - R), H = T + rows.length * bh + 6, mx = rows[0].v;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Models that lose the most to cache breaks", style: "display:block;width:100%" }, host);

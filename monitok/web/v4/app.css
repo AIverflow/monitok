@@ -120,6 +120,7 @@ svg .qd { fill:var(--muted); font-size:11px; font-weight:600; }
 /* Top N selector (app.js topNFill): small segmented control, top-left of a chart */
 .topn { display:flex; align-items:center; gap:5px; font-size:11px; font-weight:400; color:var(--muted); text-transform:none; letter-spacing:0; margin:0 0 6px; }
 h3 .topn { display:inline-flex; margin:0 0 0 10px; vertical-align:1px; }
+.cbt-ctl > span, .ccs-ctl > span, .clm-ctl > span { display:inline-flex; align-items:center; gap:5px; }
 .topn .seg button { padding:1px 7px; font-size:11px; }
 #zseg[hidden] { display:none; }
 .xp { font-size:11px; font-weight:400; color:var(--muted); text-transform:none; letter-spacing:0; margin-left:10px; white-space:nowrap; }

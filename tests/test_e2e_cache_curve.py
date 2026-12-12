@@ -93,7 +93,12 @@ def test_hover_isolates_a_model_and_mini_versions(dashboard_server, capture_line
             assert page.locator("#cacheMini button[data-layout]").count() == 0
             cm, ct = page.locator("#cacheMini").bounding_box(), page.locator("#cacheCurveTop").bounding_box()
             assert abs(cm["y"] - ct["y"]) < 4 and cm["x"] < ct["x"] and abs(cm["height"] - ct["height"]) < 4   # same row, same height
-            assert page.locator("#cacheMini details, #cacheCurveTop details").count() == 0 and page.locator("#cacheDocRow details.gen-expl").count() == 1
+            # one foldable subtitle per card, one line high; the how-to-read text lives in the cells card's fold
+            assert page.locator("#cacheMini details.gen-expl").count() == 1 and page.locator("#cacheCurveTop details.gen-expl").count() == 1
+            assert "How to read the cache charts" in page.locator("#cacheMini details").inner_text() or page.locator("#cacheMini details p").count() >= 2
+            for sel in ("#cacheMini summary", "#cacheCurveTop summary"):
+                assert page.locator(sel).evaluate("s => s.getBoundingClientRect().height") < 24, sel
+            assert page.locator("#cacheDocRow").count() == 0
             assert page.locator("#cacheCurve").count() == 0
         finally:
             browser.close()

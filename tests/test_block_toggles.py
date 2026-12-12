@@ -77,7 +77,10 @@ def _open_settings(page, gear):
 def _hide(page, gear, save=True):
     """Open the settings dialog from `gear`, choose Hidden, then Save (or Cancel)."""
     _open_settings(page, gear)
+    save_cls = lambda: page.locator('.blk-dlg [data-act="save"]').get_attribute("class")
+    assert "pri" not in save_cls().split()   # grey like Cancel until something changes
     page.click('.blk-dlg [data-vis="0"]')
+    assert "pri" in save_cls().split()       # blue once there is a change to save
     page.click('.blk-dlg [data-act="save"]' if save else '.blk-dlg [data-act="cancel"]')
     page.wait_for_selector(".blk-dlg", state="detached")
 

@@ -63,6 +63,7 @@ function chartCacheCurve(box, o = {}) {
   const card = document.createElement("div"); card.className = "card"; card.id = o.id || "cacheCurve"; box.appendChild(card);
   const keep = o.topBlock ? topN(o.topBlock, 8) : CC_TOP;
   card.innerHTML = `<h3>${o.title || "Cache curve"}${o.topBlock ? `<span class="topn" data-topn="${o.topBlock}" data-by="cost" data-default="8" data-choices="${o.choices || "8,16"}"></span>` : ""}</h3>
+    ${o.subtitle ? `<details class="gen-expl"><summary class="q">${o.subtitle}</summary>${CC_HOW_BODY}</details>` : ""}
     <div style="display:flex;gap:12px;align-items:flex-start"><div class="cc-list" style="flex:0 0 auto;min-width:150px;font-size:12px"></div><div class="cc-chart" style="flex:1;min-width:0"></div></div>`;
   const fb = lvFallbackRates(), base = ccBaseRates();
   const host = card.querySelector(".cc-chart"), list = card.querySelector(".cc-list");
@@ -76,7 +77,9 @@ function chartCacheCurve(box, o = {}) {
   }
   const ys = shown.flatMap(s => [s.in, s.read]).concat(dots.map(d => d.y)), lo = Math.min(...ys) / 1.3, hi = Math.max(...ys) * 1.3;
   const rowsLike = o.rowsLike ? Math.ceil(topN(o.rowsLike, 8) / 4) : 2;   // as many cell rows as the cell card next to it: the two boxes stay as high as each other
-  const W = Math.max(360, host.clientWidth || 560), H = 300 + (rowsLike - 2) * 139, L = 56, R = 12, T = 10, B = 30, pw = W - L - R, ph = H - T - B;
+  // o.matchHeight = a card id: the chart takes the height of that card's grid, so the two boxes side by side get the same shape
+  const twin = o.matchHeight && document.querySelector(`#${o.matchHeight} .cc-grid`), twinH = twin ? twin.getBoundingClientRect().height : 0;
+  const W = Math.max(360, host.clientWidth || 560), H = twinH > 120 ? Math.round(twinH) : 300 + (rowsLike - 2) * 139, L = 56, R = 12, T = 10, B = 30, pw = W - L - R, ph = H - T - B;
   const sx = x => L + x * pw, sy = y => T + ph * (1 - (Math.log(y) - Math.log(lo)) / (Math.log(hi) - Math.log(lo)));
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Cost per million prompt tokens against cache share, per model", style: "display:block;width:100%" }, host);
   for (let x = 0; x <= 1; x += 0.25) {
@@ -86,7 +89,7 @@ function chartCacheCurve(box, o = {}) {
   for (let p = Math.floor(Math.log10(lo)); p <= Math.ceil(Math.log10(hi)); p++) for (const mul of [1, 3]) {
     const v = mul * 10 ** p; if (v < lo || v > hi) continue;
     el("line", { x1: L, x2: L + pw, y1: sy(v), y2: sy(v), stroke: css("--grid") }, svg);
-    el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", style: "font-size:11px;fill:var(--muted)" }, svg).textContent = "$" + (v < 1 ? v.toFixed(2) : v);
+    el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", style: "font-size:11px;fill:var(--muted)" }, svg).textContent = "$" + (v < 0.01 ? Number(v.toPrecision(1)) : v < 1 ? v.toFixed(2) : v);
   }
   const maxCalls = Math.max(...dots.map(d => d.e.calls), 1), maxTok = Math.max(...dots.map(d => d.prompt), 1);
   for (const s of shown) {   // list on the left, by cost, and the curve of the same model
@@ -165,8 +168,7 @@ function ccMini(host, list, o) {
 
 // One general explanation block for the small cache charts (cells and one line)
 // One explanation shared by the cell card and the curve card (same system): rendered once under both (chartCacheDoc).
-const CC_HOW = `<details class="gen-expl"><summary>How to read the cache charts</summary><p class="q">Every chart here: x = 0% to 100% of the prompt served from cache, y = price per 1M prompt tokens (log scale). The curve is the model's price at each cache level, drawn at its base rate (the one carrying the most tokens). Dots are the model's time buckets. Dot size = prompt tokens of the bucket, intensity = number of calls. <b>Cells and one line</b>: the pale vertical bar and the number are the model's overall cache share. <b>Cache curve</b>: the list gives each model's cache discount (input price / cache-read price: x10 = cache reads are 10x cheaper); hover a model to isolate it. Only models with a cache price are drawn. A dot above the curve paid a dearer rate (cache writes, peak hours, a long-prompt tier); below it, a cheaper one. Prices are our own estimates from the price tables, not invoices.</p></details>`;
-function chartCacheDoc(box) { const d = document.createElement("div"); d.className = "card"; d.innerHTML = CC_HOW; box.appendChild(d); }
+const CC_HOW_BODY = `<p class="q"><b>How to read the cache charts.</b> Every chart here: x = 0% to 100% of the prompt served from cache, y = price per 1M prompt tokens (log scale). The curve is the model's price at each cache level, drawn at its base rate (the one carrying the most tokens). Dots are the model's time buckets. Dot size = prompt tokens of the bucket, intensity = number of calls. <b>Cells and one line</b>: the pale vertical bar and the number are the model's overall cache share. <b>Cache curve</b>: the list gives each model's cache discount (input price / cache-read price: x10 = cache reads are 10x cheaper); hover a model to isolate it. Only models with a cache price are drawn. A dot above the curve paid a dearer rate (cache writes, peak hours, a long-prompt tier); below it, a cheaper one. Prices are our own estimates from the price tables, not invoices.</p>`;
 
 // Cell card: top 8 | 16 models by cost in 4 columns (8 = 4x2, 16 = 4x4), one chart each, no "All models" cell.
 // The chart is tall enough that 4x2 is about as high as the Cache curve card next to it.
@@ -174,7 +176,7 @@ function chartCacheMini(box) {
   const card = document.createElement("div"); card.className = "card"; card.id = "cacheMini"; box.appendChild(card);
   const n = topN("cache-cells", 8);
   card.innerHTML = `<h3>Cache discount, per model<span class="topn" data-topn="cache-cells" data-by="cost" data-default="8" data-choices="8,16"></span></h3>
-    <p class="q">Top ${n} models by cost with a cache price. Top left: input price per 1M. Bottom left: cache price, x20 = 20x cheaper. Top right: share of the prompt from cache.</p><div class="cc-grid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 10px;align-content:start"></div>`;
+    <details class="gen-expl"><summary class="q">Top ${n} models by cost with a cache price: price against cache share.</summary><p class="q">Top left: input price per 1M. Bottom left: cache price, x20 = 20x cheaper. Top right: share of the prompt from cache.</p>${CC_HOW_BODY}</details><div class="cc-grid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 10px;align-content:start"></div>`;
   const grid = card.querySelector(".cc-grid"), fb = lvFallbackRates(), buckets = ccBuckets(P.daily, "bucket");
   for (const m of ccModels(fb, n)) {
     const color = colorOf(m.name), d = ccMiniData([m], fb, buckets), cell = document.createElement("div");

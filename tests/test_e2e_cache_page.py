@@ -140,3 +140,24 @@ def test_cache_loss_models_chart(dashboard_server, capture_line):
             assert errors == [], errors
         finally:
             browser.close()
+
+def test_cache_switches_survive_a_reload(dashboard_server, capture_line):
+    port = dashboard_server(_break_files(capture_line))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--disable-gpu"])
+        try:
+            page = browser.new_page(viewport={"width": 1400, "height": 1200})
+            page.goto(f"http://127.0.0.1:{port}/cache?period=day", wait_until="networkidle")
+            page.locator("#cacheBreaksTop button[data-m='usd']").click()
+            page.locator("#cacheBreaksTop button[data-p='1']").click()
+            page.locator("#cacheBreaksTop button[data-h='100']").click()
+            page.locator("#cacheColdSlots button[data-m='pct']").click()
+            page.locator("#cacheColdSlots button[data-u='calls']").click()
+            page.locator("#cacheLossModels button[data-m='usd']").click()
+            page.reload(wait_until="networkidle")
+            on = lambda card, attr: page.locator(f"#{card} button[{attr}].on").get_attribute(attr)
+            assert (on("cacheBreaksTop", "data-m"), on("cacheBreaksTop", "data-p"), on("cacheBreaksTop", "data-h")) == ("usd", "1", "100")
+            assert (on("cacheColdSlots", "data-m"), on("cacheColdSlots", "data-u")) == ("pct", "calls")
+            assert on("cacheLossModels", "data-m") == "usd"
+        finally:
+            browser.close()
