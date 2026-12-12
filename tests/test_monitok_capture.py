@@ -956,6 +956,7 @@ def test_streamed_row_equals_buffered_row(monkeypatch, tmp_path, name):
     cap.response(streamed)
     ref, live = logged
     assert live["prompt_tokens"] is not None
+    live.pop("ttft_s", None)  # only a streamed call has one
     assert live == {**ref, "ts": live["ts"]}
     assert cap._sse == {}
 

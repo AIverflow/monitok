@@ -19,7 +19,10 @@ by the whole dashboard pipeline::
         "tokens_cache_write": 0,            # capture "cache_creation_input_tokens"
         "key_fp": None,                     # capture "key_fp" auth fingerprint
         "cost": 0.00007,                    # capture "total_cost_usd"
-        "session_id": "a1b2c3d4",           # SHA256(ts+model+prompt_preview[:50])[:8]
+        "call_hash": "a1b2c3d4",            # SHA256(ts+model+prompt_preview[:50])[:8], unique per call
+        "session_id": "...",                # client session id (capture "session_id"); key absent when unknown
+        "session_src": "claude-code",       # where it came from; also: cache_write_5m/1h, reasoning,
+                                            # reasoning_level, stop_reason, stop_class, error_type (all optional)
         "limits": [{...}],                  # subscription windows; key absent without a valid one
     }
 
@@ -77,17 +80,61 @@ PROVIDER_CANON = {
 
 #: Version of the record format. Bump it whenever a change here alters the records built from the same
 #: lines (a field, a rule, a cost formula): the SQLite index (``store.py``) then rebuilds itself at boot.
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 #: Capture fields ``_to_record`` reads. Every other field of a line is a raw fact the record does not
 #: carry (host, path, peer, method, ...): ``parse(..., extras=[])`` hands those back per record, plus the
 #: legacy embedded charge under ``EMBEDDED_COST_KEY`` when the line has one (``embedded_cost_of``).
 EMBEDDED_COST_KEY = "total_cost_usd"
+
+#: Optional capture facts the record keeps as they are (absent in the line = absent in the record);
+#: ``reasoning_level`` and ``stop_class`` are derived from ``reasoning`` / ``stop_reason`` at read time.
+RAW_FACTS = ("session_id", "session_src", "cache_write_5m", "cache_write_1h", "reasoning",
+             "stop_reason", "error_type")
+_STR_FACTS = ("session_id", "session_src", "reasoning", "stop_reason", "error_type")
+_INT_FACTS = ("cache_write_5m", "cache_write_1h")
+
+#: ``stop_class`` of a raw stop/finish reason: Anthropic, OpenAI (chat and Responses), DeepSeek,
+#: OpenRouter (normalised finish reasons). Anything else is ``other``.
+STOP_CLASSES = {
+    "end_turn": "end", "stop_sequence": "end", "stop": "end", "completed": "end", "eos": "end",
+    "max_tokens": "cut", "length": "cut", "model_context_window_exceeded": "cut",
+    "max_output_tokens": "cut", "max_completion_tokens": "cut", "insufficient_system_resource": "cut",
+    "tool_use": "tool", "tool_calls": "tool", "function_call": "tool", "tool_call": "tool",
+    "refusal": "refusal", "content_filter": "refusal", "safety": "refusal", "blocked": "refusal",
+}
+
+#: ``reasoning_level`` of a raw effort word (see ``reasoning_level``).
+_LEVELS = {
+    "none": "none", "off": "none", "disabled": "none", "false": "none",
+    "minimal": "low", "low": "low", "medium": "medium", "high": "high",
+    "xhigh": "max", "max": "max",
+}
+
+
+def stop_class(raw) -> str | None:
+    """``end|cut|tool|refusal|other`` of a raw stop reason, None when there is none."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return STOP_CLASSES.get(raw.strip().lower(), "other")
+
+
+def reasoning_level(raw) -> str | None:
+    """``none|low|medium|high|max|budget:<n>|other`` of the raw requested level, None when there is none."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip().lower()
+    if text in _LEVELS:
+        return _LEVELS[text]
+    if text.startswith("budget:") and text[7:].isdigit() and int(text[7:]) > 0:
+        return "budget:" + str(int(text[7:]))
+    return "other"
 _READ_FIELDS = frozenset((
     "ts", "provider", "model", "resp_model", "prompt_preview", "status", "app", "source",
     "prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens",
     "cache_read_input_tokens", "cache_creation_input_tokens", "key_fp",
     "reported_cost_usd", "reported_cost_source", "total_cost_usd", "latency_s", "request_msgs", "limits",
+    *RAW_FACTS,
 ))
 
 #: Exact text of a capture line whose model is null (see parse()).
@@ -173,7 +220,7 @@ def _as_float(value, default: float = 0.0) -> float:
         return default
 
 
-def _session_id(ts: str, model: str, preview: str) -> str:
+def _call_hash(ts: str, model: str, preview: str) -> str:
     """Synthetic stable id: ``SHA256(ts + model + prompt_preview[:50])[:8]``."""
     digest = hashlib.sha256(f"{ts}{model}{preview[:50]}".encode("utf-8"))
     return digest.hexdigest()[:8]
@@ -352,8 +399,20 @@ def _to_record(raw: dict) -> dict | None:
         "price_label": price_label,
         "latency_s": _as_float(raw.get("latency_s")),
         "request_msgs": _as_int(raw.get("request_msgs")),
-        "session_id": _session_id(ts, str(model), str(preview)),
+        "call_hash": _call_hash(ts, str(model), str(preview)),
     }
+    for key in _STR_FACTS:
+        value = raw.get(key)
+        if isinstance(value, str) and value:
+            record[key] = value
+    for key in _INT_FACTS:
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            record[key] = value
+    if "reasoning" in record:
+        record["reasoning_level"] = reasoning_level(record["reasoning"])
+    if "stop_reason" in record:
+        record["stop_class"] = stop_class(record["stop_reason"])
     if "limits" in raw:
         limits = _valid_limits(raw["limits"])
         if limits:  # no key otherwise: records without limits keep their size

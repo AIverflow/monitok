@@ -23,7 +23,7 @@ UNIFIED_KEYS = {
     "key_fp",
     "cost",
     "price_label",
-    "session_id",
+    "call_hash",
     "status",
     "app",
     "latency_s",
@@ -83,7 +83,7 @@ def test_parse_returns_unified_records(tmp_path):
     assert rec["tokens_out"] == 20
     assert rec["tokens_cache_hit"] == 0
     assert rec["cost"] == 0.00007
-    assert len(rec["session_id"]) == 8
+    assert len(rec["call_hash"]) == 8
     assert cursor > 0
 
 
@@ -279,7 +279,7 @@ def test_parse_missing_optional_fields_get_defaults(tmp_path):
     assert rec["tokens_out"] == 0
     assert rec["cost"] == 0.0
     assert rec["tokens_cache_hit"] == 0
-    assert len(rec["session_id"]) == 8
+    assert len(rec["call_hash"]) == 8
 
 
 def test_parse_junk_token_values_default_to_zero(tmp_path):
@@ -325,8 +325,8 @@ def test_parse_provider_capitalization(tmp_path, capture_provider, expected):
 # --------------------------------------------------------------------------
 
 
-def test_session_id_is_sha256_of_ts_model_preview(tmp_path):
-    """session_id == SHA256(ts + model + prompt_preview[:50])[:8]."""
+def test_call_hash_is_sha256_of_ts_model_preview(tmp_path):
+    """call_hash == SHA256(ts + model + prompt_preview[:50])[:8]."""
     path = tmp_path / "2026-08-04.jsonl"
     preview = "x" * 200  # longer than 50 chars
     _write(path, _line(prompt_preview=preview))
@@ -336,10 +336,10 @@ def test_session_id_is_sha256_of_ts_model_preview(tmp_path):
     expected = hashlib.sha256(
         f"2026-08-04T16:26:03deepseek-v4-flash{preview[:50]}".encode("utf-8")
     ).hexdigest()[:8]
-    assert records[0]["session_id"] == expected
+    assert records[0]["call_hash"] == expected
 
 
-def test_session_id_deterministic_and_distinct(tmp_path):
+def test_call_hash_deterministic_and_distinct(tmp_path):
     """Same call content -> same id; different preview -> different id."""
     path = tmp_path / "2026-08-04.jsonl"
     _write(path, _line(prompt_preview="same"), _line(prompt_preview="same"),
@@ -347,8 +347,8 @@ def test_session_id_deterministic_and_distinct(tmp_path):
 
     records, _ = parse(str(path))
 
-    assert records[0]["session_id"] == records[1]["session_id"]
-    assert records[1]["session_id"] != records[2]["session_id"]
+    assert records[0]["call_hash"] == records[1]["call_hash"]
+    assert records[1]["call_hash"] != records[2]["call_hash"]
 
 
 def test_ts_normalized_to_utc_seconds(tmp_path):
@@ -795,3 +795,45 @@ def test_parse_ignores_skipped_summary_line(tmp_path, caplog):
     assert len(records) == 1
     assert records[0]["model"] == "deepseek-v4-flash"
     assert caplog.records == []
+
+
+# --------------------------------------------------------------------------
+# Request facts: reasoning_level, stop_class, kept fields
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("high", "high"), ("HIGH", "high"), ("low", "low"), ("minimal", "low"), ("medium", "medium"),
+    ("max", "max"), ("xhigh", "max"), ("none", "none"), ("disabled", "none"),
+    ("budget:8000", "budget:8000"), ("budget:0", "other"), ("budget:x", "other"),
+    ("adaptive", "other"), ("enabled", "other"), ("", None), (None, None), (5, None),
+])
+def test_reasoning_level(raw, want):
+    from monitok.parser_mitm import reasoning_level
+    assert reasoning_level(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("end_turn", "end"), ("stop", "end"), ("stop_sequence", "end"), ("max_tokens", "cut"), ("length", "cut"),
+    ("tool_use", "tool"), ("tool_calls", "tool"), ("refusal", "refusal"), ("content_filter", "refusal"),
+    ("insufficient_system_resource", "cut"), ("pause_turn", "other"), ("weird", "other"),
+    ("", None), (None, None),
+])
+def test_stop_class(raw, want):
+    from monitok.parser_mitm import stop_class
+    assert stop_class(raw) == want
+
+
+def test_request_facts_kept_in_record_and_absent_otherwise(tmp_path):
+    path = tmp_path / "2026-08-04.jsonl"
+    _write(path, _line(session_id="s1", session_src="grok", cache_write_5m=0, cache_write_1h=7,
+                       reasoning="high", stop_reason="max_tokens", error_type="x_error", ttft_s=0.4),
+           _line(session_id=123, cache_write_5m="x", reasoning="", stop_reason=None))
+    full, bare = parse(str(path))[0]
+    assert (full["session_id"], full["session_src"], full["cache_write_5m"], full["cache_write_1h"]) == \
+        ("s1", "grok", 0, 7)
+    assert (full["reasoning_level"], full["stop_class"], full["error_type"]) == ("high", "cut", "x_error")
+    assert "ttft_s" not in full
+    for key in ("session_id", "session_src", "cache_write_5m", "reasoning", "reasoning_level",
+                "stop_reason", "stop_class", "error_type"):
+        assert key not in bare

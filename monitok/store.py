@@ -63,11 +63,13 @@ FIELDS = (
     "ts", "model", "provider", "source", "status", "app",
     "tokens_in", "tokens_out", "tokens_cache_hit", "tokens_reasoning", "reasoning_reported",
     "tokens_cache_read", "tokens_cache_write", "key_fp", "cost", *COST_PARTS,
-    "price_label", "latency_s", "request_msgs", "session_id",
+    "price_label", "latency_s", "request_msgs", "call_hash",
 )
-_COLUMNS = ("day", "seq", "ts_epoch", *FIELDS, "limits", "extra", "cost_embedded")
+#: Optional record fields (NULL column = key absent in the record), read before ``limits``.
+OPTIONAL = (*parser_mitm.RAW_FACTS, "reasoning_level", "stop_class")
+_COLUMNS = ("day", "seq", "ts_epoch", *FIELDS, *OPTIONAL, "limits", "extra", "cost_embedded")
 _INSERT = f"INSERT INTO records ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
-_SELECT = f"SELECT {', '.join(FIELDS)}, limits FROM records"
+_SELECT = f"SELECT {', '.join(FIELDS)}, {', '.join(OPTIONAL)}, limits FROM records"
 _REASONING = FIELDS.index("reasoning_reported")
 
 
@@ -86,14 +88,14 @@ def _epoch(ts: str) -> float:
 
 
 def _row(day: str, seq: int, r: dict, extra: dict | None) -> tuple:
-    values = [r[f] for f in FIELDS]
+    values = [r.get(f, "") if f == "call_hash" else r[f] for f in FIELDS]
     values[_REASONING] = 1 if values[_REASONING] else 0
     limits = r.get("limits")
     embedded = None
     if extra and parser_mitm.EMBEDDED_COST_KEY in extra:
         extra = dict(extra)
         embedded = extra.pop(parser_mitm.EMBEDDED_COST_KEY)
-    return (day, seq, _epoch(r["ts"]), *values,
+    return (day, seq, _epoch(r["ts"]), *values, *(r.get(f) for f in OPTIONAL),
             None if limits is None else json.dumps(limits),
             json.dumps(extra) if extra else None, embedded)
 
@@ -101,6 +103,9 @@ def _row(day: str, seq: int, r: dict, extra: dict | None) -> tuple:
 def _record(row: tuple) -> dict:
     r = dict(zip(FIELDS, row))
     r["reasoning_reported"] = bool(r["reasoning_reported"])
+    for f, v in zip(OPTIONAL, row[len(FIELDS):]):
+        if v is not None:
+            r[f] = v
     if row[-1] is not None:
         r["limits"] = json.loads(row[-1])
     return r
@@ -110,10 +115,15 @@ def _records(cur: sqlite3.Cursor) -> list[dict]:
     """``_record`` over a whole cursor, inlined (the month window reads ~10^5 rows)."""
     out = []
     append, loads, fields, n = out.append, json.loads, FIELDS, len(FIELDS)
+    opt = tuple(enumerate(OPTIONAL, n))
+    last = n + len(OPTIONAL)
     for row in cur.fetchall():
         r = dict(zip(fields, row))
         r["reasoning_reported"] = bool(r["reasoning_reported"])
-        lim = row[n]
+        for i, f in opt:
+            if row[i] is not None:
+                r[f] = row[i]
+        lim = row[last]
         if lim is not None:
             r["limits"] = loads(lim)
         append(r)

@@ -247,6 +247,34 @@ The addon watches server-side text events on WebSockets to `api.openai.com/v1/re
 
 Token fields can be `null`. Lines are appended and flushed per write. Files are mode 600 in proxy mode, 666 in transparent mode (root writes, the dashboard user must read); existing files and the folder keep their permissions. A failed write (full disk) goes to stderr, is retried on the next call and never kills the addon.
 
+### Request and response facts
+
+Each key below is absent when unknown (like `limits`), an unreadable field is a missing key, nothing raises, and no content is kept (no text, key or prompt): only short raw labels (capped, 128 chars at most), counters and ids.
+
+Indexed fields go through the parser (`parser_mitm.RAW_FACTS`) into SQLite columns (schema v5, `PARSER_VERSION` 3); capture-only fields stay in the JSONL (the parser leaves them in `extra`), the log is the source and `reindex` rebuilds the index.
+
+The capture does not log headers, so the header names come from client code and binaries, not from logged traffic.
+
+| Field | Source | Absent when | Kept |
+| --- | --- | --- | --- |
+| `session_id` + `session_src` | first of headers `X-Claude-Code-Session-Id` (`claude-code`), `x-opencode-session` (`opencode`), `x-grok-conv-id` (`grok`), then body `session_id` (`body`, OpenRouter), then body `prompt_cache_key` (`prompt_cache_key`) | none is sent (Hermes to Anthropic sends none: no fallback) | indexed |
+| `cache_write_5m`, `cache_write_1h` | `usage.cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`, plain JSON or SSE (largest value across events); 0 is kept | the usage has no `cache_creation` object | indexed |
+| `reasoning` | requested level: `reasoning_effort`, `reasoning.effort`, `output_config.effort`; else `budget:<n>` from `thinking.budget_tokens` or `reasoning.max_tokens`; else the `thinking.type` (`adaptive`, `enabled`, `disabled`) or `none` for `reasoning.enabled` false | the request asks for nothing | indexed |
+| `stop_reason` | `stop_reason` (Anthropic, also the SSE `message_delta`) or `finish_reason` (OpenAI-like, OpenRouter), raw, last one seen | no value in the body | indexed |
+| `error_type` | status >= 400: body `error.type`, else `error.code` | status < 400 or no readable error | indexed |
+| `ttft_s` | seconds from request start to the first streamed chunk, stamped in `_sse_tap` | not a tapped SSE stream | capture only |
+| `n_tools` | length of the request `tools` list (0 kept) | no `tools` list | capture only |
+| `resp_id` | response `id` (also `message.id`, `response.id`) | none | capture only |
+| `request_id` | response header `request-id` or `x-request-id` | none | capture only |
+| `or_upstream` | OpenRouter response `provider` (the upstream that served the call) | other providers, or none | capture only |
+| `server_tools` | counters of `usage.server_tool_use` | none | capture only |
+| `service_tier` | `{"req": ..., "resp": ...}`: request `service_tier`, response `usage.service_tier` | neither side | capture only |
+| `retry_after` | response header `retry-after`, status >= 400 only | status < 400 or no header | capture only |
+
+The parser adds two derived record fields at read time (also columns): `reasoning_level` = `none|low|medium|high|max|budget:<n>|other` from `reasoning`, and `stop_class` = `end|cut|tool|refusal|other` from `stop_reason` (`parser_mitm.STOP_CLASSES`).
+
+The old record key `session_id` (a hash of ts, model and prompt preview, unique per call) is now `call_hash`; `session_id` is the client session.
+
 ### Subscription limits
 
 A line has `limits` only when the provider sent a readable limit header or event for that response. The fields are absent when the provider sends none: API-key Anthropic calls and other providers' lines have no `limits` key. Within a window, an unknown field is absent, never `null`. Example (Codex):

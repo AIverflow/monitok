@@ -868,10 +868,13 @@ class _SseCopy:
         self.dropped = False   # bytes between head and tail were discarded
         self.dead = False      # the copy failed: usage will read as absent
         self.created = time.monotonic()
+        self.first_ts = None   # epoch seconds of the first non-empty chunk (time to first token)
 
     def add(self, chunk):
         if self.dead or not chunk:
             return
+        if self.first_ts is None:
+            self.first_ts = time.time()
         room = _SSE_HEAD_BYTES - len(self.head)
         if room > 0:
             self.head += chunk[:room]
@@ -928,6 +931,283 @@ def _sse_tap(copy):
                 pass
         return data
     return tap
+
+
+# ---------------------------------------------------------------------------
+# Request and response facts (docs/capture-reference.md, "Request and response facts").
+# Every key is absent when unknown, no extractor raises, and none keeps content
+# (no text, no key, no prompt): only short raw labels, counters and ids.
+# ---------------------------------------------------------------------------
+
+_FACT_MAX = 128        # cap of every raw string fact
+
+_SESSION_HEADERS = (
+    ("x-claude-code-session-id", "claude-code"),
+    ("x-opencode-session", "opencode"),
+    ("x-grok-conv-id", "grok"),
+)
+
+
+def _short(value, limit=_FACT_MAX):
+    """A stripped string of at most *limit* chars from a str/int/float, else None."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    text = str(value).strip()
+    return text[:limit] if text else None
+
+
+def _count(value):
+    """A non-negative int (0 kept) from an int/float, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        n = int(value)
+    except (ValueError, OverflowError):
+        return None
+    return n if n >= 0 else None
+
+
+def _json_dict(text):
+    try:
+        data = json.loads(text)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _events(body):
+    """Decoded dict events of a plain-JSON or SSE body (empty list when unreadable)."""
+    data = _json_dict(body)
+    if data is not None:
+        return [data]
+    out = []
+    if isinstance(body, str):
+        for line in body.splitlines():
+            line = line.strip()
+            if line.startswith("data:"):
+                chunk = line[len("data:"):].strip()
+                if chunk and chunk != "[DONE]":
+                    c = _json_dict(chunk)
+                    if c is not None:
+                        out.append(c)
+    return out
+
+
+def _header(headers, name):
+    """Header value by lowercase *name* (any case in *headers*), short, or None."""
+    try:
+        return _short(_lower_headers(headers).get(name))
+    except Exception:
+        return None
+
+
+def _extract_session(headers, req):
+    """(session_id, session_src): first of the client headers, then body ``session_id``
+    (OpenRouter), then body ``prompt_cache_key``. (None, None) when none is sent."""
+    for name, src in _SESSION_HEADERS:
+        value = _header(headers, name)
+        if value:
+            return value, src
+    if isinstance(req, dict):
+        for key, src in (("session_id", "body"), ("prompt_cache_key", "prompt_cache_key")):
+            value = _short(req.get(key))
+            if value:
+                return value, src
+    return None, None
+
+
+def _extract_cache_write_split(events):
+    """(5m, 1h) cache-write tokens from ``usage.cache_creation``; None per side when no event
+    reports it, 0 kept. The largest value wins (usage is cumulative across SSE events)."""
+    five = hour = None
+    for ev in events:
+        u = _usage_from_event(ev)
+        cc = u.get("cache_creation") if isinstance(u, dict) else None
+        if not isinstance(cc, dict):
+            continue
+        a, b = _count(cc.get("ephemeral_5m_input_tokens")), _count(cc.get("ephemeral_1h_input_tokens"))
+        if a is not None:
+            five = max(five or 0, a)
+        if b is not None:
+            hour = max(hour or 0, b)
+    return five, hour
+
+
+def _extract_reasoning_request(req):
+    """Short raw label of the requested reasoning level, or None: an effort word
+    (``reasoning_effort``, ``reasoning.effort``, ``output_config.effort``), else
+    ``budget:<n>`` for a token budget, else the ``thinking`` type (``adaptive``,
+    ``enabled``, ``disabled``) or an OpenRouter ``reasoning.enabled`` false (``none``)."""
+    if not isinstance(req, dict):
+        return None
+    reasoning = req.get("reasoning")
+    oc = req.get("output_config")
+    for value in (req.get("reasoning_effort"),
+                  reasoning.get("effort") if isinstance(reasoning, dict) else None,
+                  oc.get("effort") if isinstance(oc, dict) else None):
+        label = _short(value, 32)
+        if label:
+            return label
+    for obj in (req.get("thinking"), reasoning):
+        if not isinstance(obj, dict):
+            continue
+        budget = _count(obj.get("budget_tokens"))
+        if budget is None:
+            budget = _count(obj.get("max_tokens"))
+        if budget:
+            return f"budget:{budget}"
+        if obj.get("enabled") is False:
+            return "none"
+        label = _short(obj.get("type"), 32)
+        if label:
+            return label
+    return _short(reasoning, 32) if isinstance(reasoning, str) else None
+
+
+def _extract_stop_reason(events):
+    """Last ``stop_reason`` (Anthropic, also in the SSE ``message_delta``) or ``finish_reason``
+    (OpenAI-like, OpenRouter) of the body, raw, or None."""
+    found = None
+    for ev in events:
+        cands = [ev.get("stop_reason"), ev.get("finish_reason")]
+        for key in ("delta", "message"):
+            sub = ev.get(key)
+            if isinstance(sub, dict):
+                cands.append(sub.get("stop_reason"))
+        choices = ev.get("choices")
+        if isinstance(choices, list):
+            for ch in choices:
+                if isinstance(ch, dict):
+                    cands.append(ch.get("finish_reason"))
+        for value in cands:
+            label = _short(value, 48)
+            if label:
+                found = label
+    return found
+
+
+def _extract_error_type(events):
+    """``error.type`` (else ``error.code``) of an error body or SSE error event, raw, or None."""
+    for ev in events:
+        err = ev.get("error")
+        if isinstance(err, dict):
+            label = _short(err.get("type"), 64) or _short(err.get("code"), 64)
+            if label:
+                return label
+        elif isinstance(err, str):
+            label = _short(err, 64)
+            if label:
+                return label
+    return None
+
+
+def _extract_resp_id(events):
+    for ev in events:
+        for obj in (ev, ev.get("message"), ev.get("response")):
+            if isinstance(obj, dict):
+                label = _short(obj.get("id"))
+                if label:
+                    return label
+    return None
+
+
+def _extract_or_upstream(events):
+    for ev in events:
+        label = _short(ev.get("provider"), 64)
+        if label:
+            return label
+    return None
+
+
+def _extract_server_tools(events):
+    """Counters of ``usage.server_tool_use`` (largest per name), or None."""
+    out = {}
+    for ev in events:
+        u = _usage_from_event(ev)
+        st = u.get("server_tool_use") if isinstance(u, dict) else None
+        if isinstance(st, dict):
+            for name, value in st.items():
+                n = _count(value)
+                if n is not None and isinstance(name, str):
+                    out[name[:48]] = max(out.get(name[:48], 0), n)
+    return out or None
+
+
+def _extract_service_tier(req, events):
+    """``{"req": ..., "resp": ...}`` with the sides that exist, or None."""
+    out = {}
+    label = _short(req.get("service_tier"), 32) if isinstance(req, dict) else None
+    if label:
+        out["req"] = label
+    for ev in events:
+        u = _usage_from_event(ev)
+        label = _short(u.get("service_tier"), 32) if isinstance(u, dict) else None
+        label = label or _short(ev.get("service_tier"), 32)
+        if label:
+            out["resp"] = label
+    return out or None
+
+
+def _request_facts(req_headers, resp_headers, req_text, resp_text, status, provider,
+                   first_ts=None, start=None):
+    """The request/response facts of one call (see the section header), absent keys omitted.
+
+    Indexed: session_id, session_src, cache_write_5m, cache_write_1h, reasoning, stop_reason,
+    error_type. Capture only: ttft_s, n_tools, resp_id, request_id, or_upstream, server_tools,
+    service_tier, retry_after. Never raises: an unreadable field is a missing key."""
+    facts = {}
+    req = _json_dict(req_text) if req_text else None
+    try:
+        events = _events(resp_text) if resp_text else []
+    except Exception:
+        events = []
+
+    def put(key, fn, *args):
+        try:
+            value = fn(*args)
+        except Exception:
+            return
+        if value is not None:
+            facts[key] = value
+
+    try:
+        sid, src = _extract_session(req_headers, req)
+        if sid:
+            facts["session_id"], facts["session_src"] = sid, src
+    except Exception:
+        pass
+    try:
+        five, hour = _extract_cache_write_split(events)
+        if five is not None:
+            facts["cache_write_5m"] = five
+        if hour is not None:
+            facts["cache_write_1h"] = hour
+    except Exception:
+        pass
+    put("reasoning", _extract_reasoning_request, req)
+    put("stop_reason", _extract_stop_reason, events)
+    failed = isinstance(status, int) and status >= 400
+    if failed:
+        put("error_type", _extract_error_type, events)
+        put("retry_after", _header, resp_headers, "retry-after")
+    try:
+        if first_ts is not None and start is not None:
+            ttft = first_ts - start
+            if ttft >= 0:
+                facts["ttft_s"] = round(ttft, 3)
+    except Exception:
+        pass
+    if isinstance(req, dict) and isinstance(req.get("tools"), list):
+        facts["n_tools"] = len(req["tools"])
+    put("resp_id", _extract_resp_id, events)
+    request_id = _header(resp_headers, "request-id") or _header(resp_headers, "x-request-id")
+    if request_id:
+        facts["request_id"] = request_id
+    if provider == "openrouter":
+        put("or_upstream", _extract_or_upstream, events)
+    put("server_tools", _extract_server_tools, events)
+    put("service_tier", _extract_service_tier, req, events)
+    return facts
 
 
 def _flow_host(flow):
@@ -1787,6 +2067,12 @@ class LLMCapture:
             record["reported_cost_source"] = "openrouter.usage.cost"
         if resp_model and resp_model != model:
             record["resp_model"] = resp_model
+        try:
+            record.update(_request_facts(
+                flow.request.headers, headers, req_text, resp_text, record["status"], provider,
+                getattr(copy, "first_ts", None), flow.request.timestamp_start))
+        except Exception:
+            pass
         limits = _extract_limits(provider, headers)
         if limits:
             record["limits"] = limits

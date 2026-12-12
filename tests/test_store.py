@@ -303,3 +303,40 @@ def test_concurrent_ingest_two_processes(logs, full_every):
     assert conn.execute("SELECT COUNT(*) FROM records").fetchone()[0] == total
     assert conn.execute("SELECT COUNT(*) FROM (SELECT day, seq FROM records GROUP BY day, seq "
                         "HAVING COUNT(*) > 1)").fetchone()[0] == 0
+
+
+def test_v5_migration_and_reindex(logs):
+    """v5: call_hash renamed, optional fact columns exist; facts survive ingest and reindex; absent = no key."""
+    conn = db.connect()
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(records)")}
+    assert {"call_hash", "session_id", "session_src", "cache_write_5m", "cache_write_1h", "reasoning",
+            "reasoning_level", "stop_reason", "stop_class", "error_type"} <= cols
+    assert db.schema_version(conn) >= 5
+    _write(logs / "2026-08-01.jsonl", [
+        _line("2026-08-01T10:00:00+00:00", session_id="s1", session_src="opencode", cache_write_5m=0,
+              cache_write_1h=9, reasoning="budget:2000", stop_reason="end_turn", error_type="e"),
+        _line("2026-08-01T10:01:00+00:00")])
+    store.ingest(str(logs))
+    want = _parsed(logs)
+    got = _all()
+    assert got == want
+    assert got[0]["stop_class"] == "end" and got[0]["reasoning_level"] == "budget:2000"
+    assert "session_id" not in got[1] and "call_hash" in got[1]
+    store.reindex(str(logs))
+    assert _all() == want
+
+
+def test_v5_migration_from_v4(tmp_path):
+    """A v4 index (old session_id = call hash) migrates in place: the column is renamed, new ones are NULL."""
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    for fn in db._MIGRATIONS[:4]:
+        fn(conn)
+    db.set_meta(conn, "schema_version", "4")
+    conn.commit()
+    assert db.migrate(conn) == 1
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(records)")}
+    assert "call_hash" in cols and "session_src" in cols
+    assert db.schema_version(conn) == 5
+    assert db.migrate(conn) == 0

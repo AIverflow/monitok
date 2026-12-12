@@ -71,7 +71,19 @@ def _v4(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE records ADD COLUMN cost_embedded")
 
 
-_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_v1, _v2, _v3, _v4]
+def _v5(conn: sqlite3.Connection) -> None:
+    """Request facts (``parser_mitm.RAW_FACTS``): the synthetic per-call hash that was ``session_id`` becomes
+    ``call_hash``; ``session_id`` is now the client session (NULL when unknown), next to the other optional
+    facts and the two derived ones (``reasoning_level``, ``stop_class``). Rows indexed before have NULL; the
+    parser version bump that came with it rebuilds them."""
+    conn.execute("ALTER TABLE records RENAME COLUMN session_id TO call_hash")
+    for col, typ in (("session_id", "TEXT"), ("session_src", "TEXT"), ("cache_write_5m", "INTEGER"),
+                     ("cache_write_1h", "INTEGER"), ("reasoning", "TEXT"), ("reasoning_level", "TEXT"),
+                     ("stop_reason", "TEXT"), ("stop_class", "TEXT"), ("error_type", "TEXT")):
+        conn.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
+
+
+_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_v1, _v2, _v3, _v4, _v5]
 SCHEMA_VERSION = len(_MIGRATIONS)
 
 

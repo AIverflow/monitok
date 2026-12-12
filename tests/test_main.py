@@ -82,7 +82,7 @@ def test_parse_prints_unified_records(capsys, tmp_path):
     assert records[0]["model"] == "deepseek-v4-flash"
     assert set(records[0]) == {
         "ts", "model", "provider", "source",
-        "tokens_in", "tokens_out", "tokens_cache_hit", "cost", "price_label", "session_id",
+        "tokens_in", "tokens_out", "tokens_cache_hit", "cost", "price_label", "call_hash",
         "status", "app", "latency_s", "request_msgs",
         "tokens_reasoning", "reasoning_reported", "tokens_cache_read", "tokens_cache_write", "key_fp",
     } | set(COST_PARTS)
