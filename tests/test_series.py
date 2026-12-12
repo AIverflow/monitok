@@ -148,7 +148,7 @@ def test_server_series_param(dashboard_server):
 
 # -- browser: the v4 pages read the series table ---------------------------------------------------------------
 
-def _scope_page(port: int, body_js: str, path: str = "/scope?period=day"):
+def _scope_page(port: int, body_js: str, path: str = "/scope?period=day&scopeBy=app,provider,model"):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -182,11 +182,10 @@ def test_scope_requests_series_and_drift_is_rebuilt_from_sums(dashboard_server, 
       P = { daily: ts.map(t => ({ ts: t })), totals, models: [], providers: {},
         apps: { alpha: { totals, scorecard: { measurable: 32, lat_avg_ms: 1000, lat_p95_ms: 2000, tps_median: 50, slow_rate: 0 }, models: [model("DE-m1", 8), model("DE-m2", 24)] } },
         series: { cols, rows } };
-      AMT_VIEW = "app";
       const box = document.createElement("div"); document.body.appendChild(box);
-      chartAppModelTable(box, { bare: true, allowAppView: true });
+      chartAppModelTable(box, { bare: true, allowAppView: true, dims: ["app"] });
       const appRow = box.querySelector('tr[data-app="alpha"]').textContent.match(/[▲▼] \\d+%/);
-      AMT_VIEW = "model"; box.innerHTML = ""; chartAppModelTable(box, { bare: true, allowAppView: true });
+      box.innerHTML = ""; chartAppModelTable(box, { bare: true, allowAppView: true, dims: ["app", "provider", "model"] });
       const m2 = [...box.querySelectorAll('tr[data-m="DE-m2"]')].map(r => (r.textContent.match(/[▲▼] \\d+%/) || [null])[0]);
       return { appRow: appRow && appRow[0], m2, query: query(true) };
     }""")
@@ -239,7 +238,7 @@ def test_spend_over_time_keeps_empty_buckets_for_model_and_provider(dashboard_se
       const t = ["2026-11-15 10:00", "2026-11-15 10:15", "2026-11-15 10:30"];
       const m = { name: "P-m1", provider: "P", cost: 2 };
       P = { daily: [{ ts: t[0], models: [] }, { ts: t[1], models: [m] }, { ts: t[2], models: [] }], totals: { cost: 2, api_calls: 1 },
-        models: [], providers: {}, apps: {}, series: { cols: [], rows: [] } };
+        models: [], providers: {}, apps: {}, series: { cols: ["ts", "app", "provider", "model", "cost"], rows: [[t[1], "alpha", "P", "P-m1", 2]] } };
       S.period = "h3";
       const costs = dim => spBuckets(dim).map(b => b.cost);
       return { model: costs("model"), provider: costs("provider") };

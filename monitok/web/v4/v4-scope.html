@@ -84,7 +84,7 @@
   <div class="note-line" id="emptyNote" hidden>No captured calls in this period. <button type="button" id="lastDay">Last 24 h</button></div>
   <div class="grid kpis" id="kpis" data-block="kpis" data-block-title="KPIs" data-block-noun="KPIs"></div>
 
-  <div class="sec">Breakdowns <span>— where calls and spend go</span></div>
+  <div class="sec">Breakdowns <span>— where calls and spend go</span><span id="scopeGroupBy" title="Applies to every chart and table of this page"></span></div>
   <div class="two bkrow" id="bkrow"></div>
 
   <div class="sec" data-block="watch-errors" data-block-title="Watch list">Watch list <span>- errors grouped into episodes</span></div>
@@ -92,7 +92,6 @@
 
 
   <div class="sec">Over time <span id="tlNote"></span>
-    <label class="dimension-pick">Group by <select id="scopeGroupBy"><option value="app">App</option><option value="provider">Provider</option><option value="model">Model</option></select></label>
   </div>
   <div class="card" data-block="timeline" data-block-title="Over time">
     <div class="topn" data-topn="timeline" data-by="calls"></div>
@@ -106,7 +105,7 @@
       <div class="legend" id="legendTok"></div><svg id="tokens" width="100%" height="200"></svg></div>
   </div>
 
-  <div class="sec" data-block="studio" data-block-noun="studio">Health &amp; Value studio <span>— pick up to 3 models (click a glyph or a dot)</span></div>
+  <div class="sec" data-block="studio" data-block-noun="studio">Health &amp; Value studio <span>— pick up to 3 rows (click a glyph or a dot); rows follow Group by</span></div>
   <div class="card">
     <div class="picks" id="picks"></div>
     <div class="studio">
@@ -118,7 +117,7 @@
     <details class="axes"><summary>How the two scores are built</summary><div id="axesDef"></div></details>
   </div>
 
-  <div class="sec" data-block="scorecard" data-block-noun="scorecard">Usage scorecard <span>— compare apps or app × model, click a header to sort</span></div>
+  <div class="sec" data-block="scorecard" data-block-noun="scorecard">Usage scorecard <span>— one row per Group by entry, click a header to sort</span></div>
   <div id="mx"></div>
 </main>
 <div id="tip"></div>
@@ -136,14 +135,14 @@
 // Scope & Health studio page: charts and tables only. Shared core = app.js, filters = filters.js.
 mountHeader({ active: "scope" });
 Object.assign(S, { picks: [] });
-Object.assign(S, { scopeBy: "model" });
+Object.assign(S, { scopeBy: groupLoad("scope") });
 const pageUrlOut = u => {
   S.picks.length ? u.searchParams.set("picks", S.picks.join(",")) : u.searchParams.delete("picks");
-  S.scopeBy === "model" ? u.searchParams.delete("scopeBy") : u.searchParams.set("scopeBy", S.scopeBy);
+  u.searchParams.set("scopeBy", S.scopeBy.join(","));
 };
 const pageUrlIn = q => {
   if (q.get("picks")) S.picks = q.get("picks").split(",").slice(0, 3);
-  if (["app", "provider", "model"].includes(q.get("scopeBy"))) S.scopeBy = q.get("scopeBy");
+  if (q.get("scopeBy")) S.scopeBy = groupDims(q.get("scopeBy").split(",").map(x => x.trim()).filter(x => GROUP_DIMS.includes(x)));
 };
 
 const crosshairSync = (() => {
@@ -179,16 +178,14 @@ function renderPage() {
   const mm = MEAS[S.measure];
   $("emptyNote").hidden = !!(P.totals && P.totals.api_calls);
   $("lastDay").hidden = !S.custom && S.period === "day" && !S.offset;
-  $("scopeGroupBy").value = S.scopeBy;
   const ranked = [...P.models].filter(m => mm.f(m) > 0 || m.api_calls).sort((a, b) => mm.f(b) - mm.f(a) || b.api_calls - a.api_calls).map(m => m.name);
   const costRanked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => (b.cost || 0) - (a.cost || 0) || b.api_calls - a.api_calls).map(m => m.name);
   assignColors(ranked, costRanked);   // colours follow the cost ranking so switching the measure never recolours
-  S.picks = S.picks.filter(n => P.models.some(m => m.name === n));
-  if (!S.picks.length) { const ok = ranked.filter(n => P.models.find(m => m.name === n).api_calls >= 3); S.picks = (ok.length ? ok : ranked).slice(0, 3); }
   syncUrl();
-  $("costModelTitle").textContent = `Cost by ${S.scopeBy}`;
-  $("costModelNote").textContent = `Spend per time bucket, grouped by ${S.scopeBy} (${topNLabel("cost-model")}).`;
-    kpis(); whereItGoesCard($("bkrow")); chartSpendByModel($("bkrow")); watchErrors(); timeline(); stackedByModel($("costModel"), null, MEAS.cost, 200, S.scopeBy, topN("cost-model")); tokensChart(); studio(); $("mx").innerHTML = ""; chartAppModelTable($("mx"), { bare: true, allowAppView: true });
+  groupPicker($("scopeGroupBy"), "scope", S.scopeBy, dims => { S.scopeBy = dims; syncUrl(); if (P) renderPage(); });
+  $("costModelTitle").textContent = `Cost by ${groupName(S.scopeBy)}`;
+  $("costModelNote").textContent = `Spend per time bucket, grouped by ${groupName(S.scopeBy)} (${topNLabel("cost-model")}).`;
+    kpis(); whereItGoesCard($("bkrow")); chartSpendByModel($("bkrow")); watchErrors(); timeline(); stackedByModel($("costModel"), null, MEAS.cost, 200, S.scopeBy, topN("cost-model")); tokensChart(); studio(); $("mx").innerHTML = ""; chartAppModelTable($("mx"), { bare: true, allowAppView: true, dims: S.scopeBy });
   topNFill();
 }
 
@@ -335,7 +332,7 @@ function spark(svg, vals) {
 // ---------- timeline: stacked columns by model, stacked in SLOT order (adjacent pairs are the validated ones) ----------
 function timeline() {
   const mm = MEAS.calls;
-  $("tlNote").textContent = `— requests per ${S.custom ? granWord(S.gran) : { h1: "minute", h3: "2 minutes", day: "15 minutes", week: "15 minutes", month: "4 hours" }[S.period] || "bucket"}, by ${S.scopeBy} (${topNLabel("timeline")})`;
+  $("tlNote").textContent = `— requests per ${S.custom ? granWord(S.gran) : { h1: "minute", h3: "2 minutes", day: "15 minutes", week: "15 minutes", month: "4 hours" }[S.period] || "bucket"}, by ${groupName(S.scopeBy)} (${topNLabel("timeline")})`;
   stackedByModel($("timeline"), $("legend"), mm, 230, S.scopeBy, topN("timeline"));
 }
 function stackedByModel(svg, legend, mm, H, dimension = "model", keep = 10) {
@@ -345,7 +342,7 @@ function stackedByModel(svg, legend, mm, H, dimension = "model", keep = 10) {
   const hasOther = named.length < grouped.entities.length;   // "All" (or fewer entities than N): nothing to group
   if (hasOther) series.push({ n: null, label: "Other", c: css("--other"), v: B.map((_, i) => Math.max(0, grouped.entities.reduce((a, e) => a + e.values[i], 0) - sum(series, s => s.v[i]))) });
   if (legend) legend.innerHTML = named.map(item => `<span data-m="${escHtml(item.key)}" style="--c:${item.color}">${escHtml(item.label)}</span>`).join("") + (hasOther && series[series.length - 1].v.some(v => v > 0) ? `<span style="--c:${css("--other")}">Other</span>` : "");
-  if (legend && dimension === "model") legend.querySelectorAll("[data-m]").forEach(s => { s.onmouseenter = () => spotlight(s.dataset.m); s.onmouseleave = () => spotlight(null); });
+  if (legend && isModelView(groupDims(dimension))) legend.querySelectorAll("[data-m]").forEach(s => { s.onmouseenter = () => spotlight(s.dataset.m); s.onmouseleave = () => spotlight(null); });
   svg.setAttribute("height", H);
   const W = svg.clientWidth, L = 52, top = 6, Bm = 22, ph = H - Bm - top, n = B.length, sx = (W - L) / n, bw = Math.max(1, Math.min(18, sx - (sx > 4 ? 2 : 0.5)));
   const tot = B.map((_, i) => sum(series, s => s.v[i])), max = Math.max(...tot, 1e-9), y = v => top + ph - v / max * ph;
@@ -378,7 +375,6 @@ function stackedByModel(svg, legend, mm, H, dimension = "model", keep = 10) {
     .map(s => `<span style="color:${s.c}">■</span> ${escHtml(s.label)} ${mm.fmt(s.v[i])}`).join("<br>"); });
 }
 
-$("scopeGroupBy").addEventListener("change", ev => { S.scopeBy = ev.target.value; syncUrl(); if (P) renderPage(); });
 
 // ---------- tokens: input / output / reasoning / cache hit, each line on its own scale ----------
 function tokensChart() {
@@ -424,20 +420,24 @@ function pick(n) {
   if (i >= 0) S.picks.splice(i, 1); else { S.picks.push(n); if (S.picks.length > 3) S.picks.shift(); }
   syncUrl(); studio();
 }
+let STUDIO = [];
 function studio() {
-  const byName = Object.fromEntries(P.models.map(m => [m.name, m]));
+  const ents = groupedModels(S.scopeBy); STUDIO = ents;
+  const byName = Object.fromEntries(ents.map(m => [m.name, m]));
+  S.picks = S.picks.filter(n => byName[n]);
+  if (!S.picks.length) { const ranked = [...ents].sort((a, b) => b.api_calls - a.api_calls); const ok = ranked.filter(m => m.api_calls >= 3); S.picks = (ok.length ? ok : ranked).slice(0, 3).map(m => m.name); syncUrl(); }
   const picks = S.picks.map(n => byName[n]).filter(Boolean);
-  $("picks").innerHTML = picks.length ? "Comparing " + picks.map((m, i) => `<span class="pick" data-m="${escHtml(m.name)}">${shapeGlyph(i, colorOf(m.name))} ${escHtml(disp(m.name))} <b style="color:var(--ink)">${healthScore(m)}</b>/<b style="color:${valueScore(m) == null ? "var(--muted)" : "var(--ink)"}">${valueScore(m) == null ? "–" : valueScore(m)}</b><button data-unpick="${escHtml(m.name)}" title="remove">×</button></span>`).join("")
-    + `<span style="color:var(--muted)">health / value, out of 100</span>` : `<span style="color:var(--muted)">Pick a model below.</span>`;
+  $("picks").innerHTML = picks.length ? "Comparing " + picks.map((m, i) => `<span class="pick" data-m="${escHtml(m.name)}">${shapeGlyph(i, m.color)} ${escHtml(m.label)} <b style="color:var(--ink)">${healthScore(m)}</b>/<b style="color:${valueScore(m) == null ? "var(--muted)" : "var(--ink)"}">${valueScore(m) == null ? "–" : valueScore(m)}</b><button data-unpick="${escHtml(m.name)}" title="remove">×</button></span>`).join("")
+    + `<span style="color:var(--muted)">health / value, out of 100${picks.some(m => m.merged > 1) ? " · ≈ merged rows: latency percentiles, speed and list rates are call-weighted means" : ""}</span>` : `<span style="color:var(--muted)">Pick a row below.</span>`;
   $("picks").querySelectorAll("[data-unpick]").forEach(b => b.onclick = () => pick(b.dataset.unpick));
   radar($("rHealth"), HEALTH_AXES, picks);
   radar($("rValue"), VALUE_AXES, picks);
   hvMap(picks);
   // compact glyph strip (smaller than v3's cards): health + value hexagon per model
-  const ms = [...P.models].filter(m => m.api_calls >= 3).sort((a, b) => b.api_calls - a.api_calls).slice(0, 18);
+  const ms = [...ents].filter(m => m.api_calls >= 3).sort((a, b) => b.api_calls - a.api_calls).slice(0, 18);
   $("strip").innerHTML = ms.map(m => { const pi = S.picks.indexOf(m.name), hs = healthScore(m), vs = valueScore(m);
-    return `<div class="gl" data-m="${escHtml(m.name)}" data-pick="${escHtml(m.name)}" style="${pi >= 0 ? `border-color:${colorOf(m.name)}` : ""}">
-      <div class="n">${pi >= 0 ? shapeGlyph(pi, colorOf(m.name)) + " " : `<i style="background:${colorOf(m.name)}"></i>`}${escHtml(disp(m.name))}</div>
+    return `<div class="gl" data-m="${escHtml(m.name)}" data-pick="${escHtml(m.name)}" style="${pi >= 0 ? `border-color:${m.color}` : ""}">
+      <div class="n">${pi >= 0 ? shapeGlyph(pi, m.color) + " " : `<i style="background:${m.color}"></i>`}${escHtml(m.label)}</div>
       <div class="pair"><svg width="34" height="34" data-g="h"></svg><div class="s"><b style="color:var(--${scoreCls(hs)[0]})">${hs}</b>health</div>
       <svg width="34" height="34" data-g="v"></svg><div class="s"><b style="color:${vs == null ? "var(--muted)" : `var(--${scoreCls(vs)[0]})`}">${vs == null ? "–" : vs}</b>value</div></div></div>`; }).join("");
   $("strip").querySelectorAll(".gl").forEach((g, i) => {
@@ -456,11 +456,11 @@ function radar(svg, AX, picks) {
     el("text", { x: lx, y: ly + 4, "text-anchor": Math.abs(lx - cx) < 4 ? "middle" : lx > cx ? "start" : "end", class: "lab" }, svg).textContent = a[0]; });
   el("text", { x: cx + 3, y: cy - R * .5 - 2, "font-size": 9 }, svg).textContent = "50";
   picks.forEach((m, k) => {
-    const g = AX.map(a => a[1](m)), c = colorOf(m.name);
+    const g = AX.map(a => a[1](m)), c = m.color;
     el("polygon", { points: g.map((v, i) => pt(i, v ?? 0).join(",")).join(" "), fill: c, "fill-opacity": .1, stroke: c, "stroke-width": 2, "stroke-linejoin": "round", "data-m": m.name }, svg);
     g.forEach((v, i) => { const [x, y] = pt(i, v ?? 0);
       const mk = marker(svg, SHAPES[k], x, y, 4.5, v == null ? css("--surface") : c, v == null ? c : css("--surface")); mk.setAttribute("data-m", m.name);
-      hover(mk, `<b>${escHtml(disp(m.name))}</b> — ${AX[i][0]}<br>${AX[i][2](m)}<br>${v == null ? "not measurable" : Math.round(v * 100) + " / 100"}`, m.name); });
+      hover(mk, `<b>${escHtml(m.label)}</b> — ${AX[i][0]}<br>${AX[i][2](m)}<br>${v == null ? "not measurable" : Math.round(v * 100) + " / 100"}`, m.name); });
   });
   if (!picks.length) el("text", { x: cx, y: cy, "text-anchor": "middle" }, svg).textContent = "no model picked";
 }
@@ -475,15 +475,15 @@ function hvMap(picks) {
   el("text", { x: 8, y: top + ph / 2, transform: `rotate(-90 8 ${top + ph / 2})`, "text-anchor": "middle" }, svg).textContent = "value →";
   [["higher health · higher value", x(99), y(97), "end"], ["higher health · lower value", x(99), y(3), "end"], ["lower health · higher value", x(1), y(97), "start"], ["lower health · lower value", x(1), y(3), "start"]]
     .forEach(([t, a, b, an]) => el("text", { x: a, y: b + (b < top + 20 ? 10 : -2), "text-anchor": an, class: "qd" }, svg).textContent = t);
-  const ms = [...P.models].filter(m => m.api_calls >= 3), mx = Math.max(1e-9, ...ms.map(mm.f));
+  const ms = [...STUDIO].filter(m => m.api_calls >= 3), mx = Math.max(1e-9, ...ms.map(mm.f));
   // others first (gray, emphasis), then the picks on top with their colour + shape (≤3 colours: all-pairs safe)
   ms.sort((a, b) => S.picks.includes(a.name) - S.picks.includes(b.name)).forEach(m => {
     const k = S.picks.indexOf(m.name), hs = healthScore(m), vs = valueScore(m), r = 4 + 12 * Math.sqrt(mm.f(m) / mx), vy = vs == null ? 50 : vs;
     const node = k < 0 ? el("circle", { cx: x(hs), cy: y(vy), r, fill: css("--other"), "fill-opacity": .55, stroke: css("--muted"), "stroke-dasharray": vs == null ? "2 2" : null, "stroke-width": 1.5, "data-m": m.name, style: "cursor:pointer" }, svg)
-      : marker(svg, SHAPES[k], x(hs), y(vy), Math.max(6, r), colorOf(m.name), css("--surface"));
-    if (k >= 0) { node.setAttribute("data-m", m.name); el("text", { x: x(hs) + (hs > 75 ? -r - 6 : r + 6), y: y(vy) + 4, "text-anchor": hs > 75 ? "end" : "start", class: "lab-b", "data-m": m.name }, svg).textContent = disp(m.name).slice(0, 18); }
+      : marker(svg, SHAPES[k], x(hs), y(vy), Math.max(6, r), m.color, css("--surface"));
+    if (k >= 0) { node.setAttribute("data-m", m.name); el("text", { x: x(hs) + (hs > 75 ? -r - 6 : r + 6), y: y(vy) + 4, "text-anchor": hs > 75 ? "end" : "start", class: "lab-b", "data-m": m.name }, svg).textContent = m.label.slice(0, 34); }
     node.addEventListener("click", () => pick(m.name));
-    hover(node, `<b>${escHtml(disp(m.name))}</b> (${escHtml(m.provider)})<br>health ${hs} · value ${vs == null ? "unavailable (unknown price axes)" : vs}<br>${mm.name.toLowerCase()} ${mm.fmt(mm.f(m))}<br><span style="color:var(--muted)">click to ${k >= 0 ? "remove from" : "add to"} the comparison</span>`, m.name);
+    hover(node, `<b>${escHtml(m.label)}</b> <br>health ${hs} · value ${vs == null ? "unavailable (unknown price axes)" : vs}<br>${mm.name.toLowerCase()} ${mm.fmt(mm.f(m))}<br><span style="color:var(--muted)">click to ${k >= 0 ? "remove from" : "add to"} the comparison</span>`, m.name);
   });
 }
 

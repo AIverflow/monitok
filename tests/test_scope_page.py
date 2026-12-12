@@ -437,8 +437,7 @@ def test_scope_scorecard_switches_to_apps_with_filtered_metrics(dashboard_server
                 for period in ("month", "week", "day", "h3", "h1"):
                     for filtered in (False, True):
                         query = f"period={period}" + ("&apps=alpha" if filtered else "")
-                        page.goto(f"http://127.0.0.1:{port}/scope?{query}", wait_until="networkidle")
-                        page.locator('#mx button[data-view="app"]').click()
+                        page.goto(f"http://127.0.0.1:{port}/scope?{query}&scopeBy=app", wait_until="networkidle")
                         rows = page.locator("#mx tr[data-app]")
                         assert rows.count() == (1 if filtered else 2)
                         alpha = page.locator('#mx tr[data-app="alpha"]')
@@ -452,7 +451,7 @@ def test_scope_scorecard_switches_to_apps_with_filtered_metrics(dashboard_server
                             beta = page.locator('#mx tr[data-app="beta"]').locator("td").all_inner_texts()
                             assert beta[3] == "–" and beta[6:10] == ["–", "–", "–", "–"]
                             assert beta[17] == "–" and beta[18] == "–"   # $/1M tok, Value (after the Mix · cache column)
-                        page.locator('#mx button[data-view="model"]').click()
+                        page.goto(f"http://127.0.0.1:{port}/scope?{query}&scopeBy=app,provider,model", wait_until="networkidle")
                         assert page.locator("#mx tr[data-m]").count() == (2 if filtered else 3)
                         model_row = page.locator('#mx tr[data-m="DE-m1"]').filter(has_text="alpha")
                         spark = model_row.locator("svg.amt-activity")
@@ -614,13 +613,13 @@ def test_model_identity_colors_stay_canonical_across_pages_and_periods(dashboard
                     matrix = page.locator(".card:has(h3:text-is('App × model cost')) svg text").all_text_contents()
                     assert any("DeepSeek" in label for label in matrix), matrix
                     assert any("OpenAI" in label for label in matrix), matrix
-                    deepseek_row = page.locator('.card:has(h3:text-is("Spend by model")) svg rect[data-m="DE-same-model"]')
+                    deepseek_row = page.locator('.card:has(h3:text-is("Spend by provider × model")) svg rect[data-m="DE-same-model"]')
                     assert deepseek_row.count() == 1
                     deepseek_row.hover()
                     tip = page.locator("#tip").inner_text()
                     assert "DeepSeek" in tip and "DE-same-model" in tip, tip
                     page.mouse.move(0, 0)
-                    openai_row = page.locator('.card:has(h3:text-is("Spend by model")) svg rect[data-m="OA-same-model"]')
+                    openai_row = page.locator('.card:has(h3:text-is("Spend by provider × model")) svg rect[data-m="OA-same-model"]')
                     assert openai_row.count() == 1
                     openai_row.hover()
                     tip = page.locator("#tip").inner_text()
@@ -785,14 +784,14 @@ def test_spend_by_model_card_top5_sorted_and_show_all(dashboard_server, capture_
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"http://127.0.0.1:{port}/scope?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/scope?period=day&scopeBy=app,provider,model", wait_until="networkidle")
             page.wait_for_selector("#sbm tbody tr", timeout=15000)
-            assert page.locator("#sbm h3").inner_text() == "Spend by app and model"
+            assert page.locator("#sbm h3").inner_text() == "Spend by app × provider × model"
             assert page.locator("#sbm").get_attribute("data-block") == "spend-by-model"
             # right half of the Breakdowns row, bars on the left
             left, right = page.locator("#flowcard").bounding_box(), page.locator("#sbm").bounding_box()
             assert left["x"] < right["x"] and abs(left["y"] - right["y"]) < 2
-            assert [c.inner_text().strip(" ▾▴") for c in page.locator("#sbm thead th").all()] == ["App", "Model", "Activity", "Health", "Calls", "Cache", "Mix · cache", "Cost"]
+            assert [c.inner_text().strip(" ▾▴") for c in page.locator("#sbm thead th").all()] == ["App", "Provider", "Model", "Activity", "Health", "Calls", "Cache", "Mix · cache", "Cost"]
             assert 5 <= page.locator("#sbm tbody tr").count() <= 7   # fills the height of "Where it goes" (own test below)
             # one column: the card keeps its top 5, "Show all" lists the 7
             page.set_viewport_size({"width": 800, "height": 900})
@@ -840,7 +839,7 @@ def test_spend_by_model_card_fills_the_height_of_where_it_goes(dashboard_server,
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto(f"http://127.0.0.1:{port}/scope?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/scope?period=day&scopeBy=app,provider,model", wait_until="networkidle")
             page.wait_for_selector("#sbm tbody tr", timeout=15000)
             page.wait_for_selector("#flowcard svg")
             bottom = lambda sel: (lambda b: b["y"] + b["height"])(page.locator(sel).bounding_box())
@@ -858,7 +857,7 @@ def test_spend_by_model_card_fills_the_height_of_where_it_goes(dashboard_server,
             page.set_viewport_size({"width": 800, "height": 900})
             page.wait_for_timeout(400)
             assert page.locator("#sbm tbody tr").count() == 5
-            page.goto(f"http://127.0.0.1:{port}/scope?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/scope?period=day&scopeBy=app,provider,model", wait_until="networkidle")
             page.wait_for_selector("#sbm tbody tr", timeout=15000)
             assert page.locator("#sbm tbody tr").count() == 5
             assert errors == []

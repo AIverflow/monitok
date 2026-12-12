@@ -7,7 +7,7 @@ const SP_FMT = new Intl.DateTimeFormat("en-CA", { timeZone: DASHBOARD_TZ, year: 
 const spCut = s => s.length > 22 ? s.slice(0, 21) + "…" : s;
 
 function chartSpend(timeBox, modelBox) {
-  const dimension = S.moneyBy || "model";
+  const dimension = groupDims(S.moneyBy || "model");   // page Group by (GROUP_DIMS list)
   const bs = spBuckets(dimension), items = groupedDaily(dimension, MEAS.cost).entities.filter(m => m.total > 0)
     .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
   spTimeCard(timeBox, bs, items.slice(0, 5), dimension);
@@ -50,15 +50,12 @@ function spUnit() {
 
 // unit "day" -> one bar per local day; "hour" -> one per local hour; "bucket" -> API buckets as they come.
 function spBuckets(dimension = "model", unit = spUnit()) {
+  const dims = groupDims(dimension);
   const map = new Map();
   const rows = [];
   // every timeline bucket stays on the axis, filter or not (null key: no entity); then the cost rows
   for (const b of P.daily || []) rows.push({ ts: b.ts, key: null, cost: 0 });
-  if (dimension === "app") {
-    for (const [key, perTs] of seriesBy(r => r.app, r => r.cost)) for (const [ts, cost] of perTs) rows.push({ ts, key, cost });
-  } else for (const b of P.daily || []) for (const m of b.models || []) {
-    rows.push({ ts: b.ts, key: dimension === "provider" ? (m.provider || "unknown") : m.name, cost: m.cost || 0 });
-  }
+  for (const [key, perTs] of seriesBy(r => groupOf(dims, r).key, r => r.cost)) for (const [ts, cost] of perTs) rows.push({ ts, key, cost });
   for (const row of rows) {
     const p = spLocal(row.ts);
     const k = unit === "day" ? p.day : unit === "hour" ? `${p.day} ${p.hh}:00` : `${p.day} ${p.hh}:${p.mm}`;
@@ -82,10 +79,13 @@ function spCard(box, title, q) {
 function spEmpty(card) { card.insertAdjacentHTML("beforeend", '<div class="empty">No data in scope.</div>'); }
 
 const SP_MIN_H = 200;
+// Block id of a grouping: the three old single names stay ("model" = provider × model), so saved layouts keep working.
+const spBlockName = dims => isModelView(dims) ? "model" : dims.join("-");
 function spTimeCard(box, bs, top, dimension) {
-  const card = spCard(box, `Spend over time, by ${dimension}`, `Spend per time bucket, grouped by ${dimension}. Top 5 ${dimension}s + Other.`);
+  const name = groupName(groupDims(dimension));
+  const card = spCard(box, `Spend over time, by ${name}`, `Spend per time bucket, grouped by ${name}. Top 5 + Other.`);
   // fixed block id and title (blocks.js): read from the h3, they would take in the switch's button texts and lose the saved settings
-  card.dataset.block = `spend-over-time-by-${dimension}`; card.dataset.blockTitle = `Spend over time, by ${dimension}`;
+  card.dataset.block = `spend-over-time-by-${spBlockName(groupDims(dimension))}`; card.dataset.blockTitle = `Spend over time, by ${name}`;
   const unit = spUnit();
   if (unit !== "bucket") {
     const hourly = spHourlyOk();
@@ -118,7 +118,7 @@ function spDrawColumns(host, bs, top, dimension, other, H) {
   }
   bs.forEach((b, i) => {
     const x = L + i * sx + (sx - bw) / 2;
-    const segs = top.map(item => ({ c: item.color, v: b.by[item.key] || 0, n: item.label, key: item.key, model: dimension === "model" ? item.key : null }));
+    const segs = top.map(item => ({ c: item.color, v: b.by[item.key] || 0, n: item.label, key: item.key, model: isModelView(dimension) ? item.key : null }));
     segs.push({ c: other, v: Math.max(0, b.cost - sum(segs, s => s.v)), n: "Other" });
     let y = T + ph;
     for (const s of segs) {
@@ -128,7 +128,7 @@ function spDrawColumns(host, bs, top, dimension, other, H) {
     }
     const hit = el("rect", { x: L + i * sx, y: T, width: sx, height: ph, fill: "transparent" }, svg);
     const rows = segs.filter(s => s.v > 0.005).sort((a, c) => c.v - a.v)
-      .map(s => `<span style="color:${s.c}">■</span> ${escHtml(s.model ? identityLabel(s.model) : s.n)} ${fmt$(s.v)} · ${pct(s.v / b.cost)}`).join("<br>");
+      .map(s => `<span style="color:${s.c}">■</span> ${escHtml(s.n)} ${fmt$(s.v)} · ${pct(s.v / b.cost)}`).join("<br>");
     hover(hit, `<b>${escHtml(b.full)}</b> · ${fmt$(b.cost)}<br>${rows}`);
     if (i % every === 0) el("text", { x: L + i * sx + sx / 2, y: H - 6, "text-anchor": "middle" }, svg).textContent = b.label;
   });
@@ -138,10 +138,11 @@ function spDrawColumns(host, bs, top, dimension, other, H) {
 }
 
 function spModelCard(box, items, dimension) {
-  const card = spCard(box, `Spend by ${dimension}`, `Share of the period's spend by ${dimension}. Top 8 + Other.`);
+  const card = spCard(box, `Spend by ${groupName(dimension)}`, `Share of the period's spend by ${groupName(dimension)}. Top 8 + Other.`);
+  card.dataset.block = `spend-by-${spBlockName(groupDims(dimension))}`; card.dataset.blockTitle = `Spend by ${groupName(dimension)}`;   // fixed id: saved layouts keep working
   if (!items.length) return spEmpty(card);
   const total = sum(items, m => m.total);
-  const head = items.slice(0, 8).map(m => ({ full: m.label, label: m.label, model: dimension === "model" ? m.key : null, v: m.total, c: m.color }));
+  const head = items.slice(0, 8).map(m => ({ full: m.label, label: m.label, model: isModelView(dimension) ? m.key : null, v: m.total, c: m.color }));
   const rest = sum(items.slice(8), m => m.total);
   if (rest > 0) head.push({ full: "Other", label: `Other (${items.length - 8})`, v: rest, c: css("--other") });
   const rh = 18, LW = 150;

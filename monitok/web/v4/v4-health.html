@@ -13,7 +13,7 @@
 
 <main id="main">
   <div id="health">
-    <div class="sec">Errors and provider health <span>— what needs attention</span></div>
+    <div class="sec">Errors and provider health <span>— what needs attention</span><span id="healthGroupBy" title="Applies to every chart and table of this page"></span></div>
     <div class="two" id="row-a"></div>
     <div id="limitAlertsRow"></div>
     <div class="sec">Latency and context <span>— how requests behave</span></div>
@@ -22,7 +22,7 @@
     <div class="two" id="row-c"></div>
     <div class="sec">Speed and predictability</div>
     <div class="two" id="row-d"></div>
-    <div class="sec">Per model</div>
+    <div class="sec">Per Group by row</div>
     <div id="row-e"></div>
     <div id="row-f"></div>
   </div>
@@ -51,23 +51,22 @@
 // Health page: charts only. Shared core = app.js, filters = filters.js. Each chart lives in v4/charts/<name>.js.
 mountHeader({ active: "health" });
 
+Object.assign(S, { healthBy: groupLoad("health") });
+const pageUrlOut = u => u.searchParams.set("healthBy", S.healthBy.join(","));
+const pageUrlIn = q => { if (q.get("healthBy")) S.healthBy = groupDims(q.get("healthBy").split(",").map(x => x.trim()).filter(x => GROUP_DIMS.includes(x))); };
 const ROWS = ["row-a", "row-b", "row-c", "row-d", "row-e", "row-f", "limitAlertsRow"];
 function renderPage() {
   ROWS.forEach(id => $(id).innerHTML = "");
+  groupPicker($("healthGroupBy"), "health", S.healthBy, dims => { S.healthBy = dims; syncUrl(); if (P) renderPage(); });
   if (!P) { $("row-a").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nothing selected in one of the groups — pick at least one app, provider and model.</div>`; return; }
   const ranked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => b.cost - a.cost || b.api_calls - a.api_calls).map(m => m.name);
   assignColors(ranked);
   const box = id => $(id);
-  chartProviderHealth(box("row-a"));
-  chartErrorsOverTime(box("row-a"));
-  chartLatencyRange(box("row-b"));
-  chartBubbleTimeline(box("row-b"));
-  chartCacheHit(box("row-c"));
-  chartContextSize(box("row-c"));
-  chartQuadrantA(box("row-d"));
-  chartQuadrantB(box("row-d"));
-  chartReportCards(box("row-e"));
-  chartAppModelTable(box("row-f"));
+  const dims = S.healthBy, g = draw => withGroupedModels(dims, draw);
+  groupIgnored(dims, box("row-a"), "provider, and app × provider for errors", () => { chartProviderHealth(box("row-a")); chartErrorsOverTime(box("row-a")); });
+  g(() => { chartLatencyRange(box("row-b")); chartBubbleTimeline(box("row-b")); chartCacheHit(box("row-c")); chartContextSize(box("row-c"));
+    chartQuadrantA(box("row-d")); chartQuadrantB(box("row-d")); chartReportCards(box("row-e")); });
+  chartAppModelTable(box("row-f"), { dims });
   chartLimitAlerts(box("limitAlertsRow"));   // adds nothing without a limit read or an alert
 }
 

@@ -8,17 +8,19 @@ function chartSpeedPrice(box) {
     <details class="gen-expl"><summary class="q">Which app × model is both fast and cheap?</summary><p class="q">Top-left is the place to be. Zero observed cost sits on the left edge; unknown prices are omitted.</p></details>`;
   box.appendChild(card);
   const pts = [];
-  for (const [app, a] of Object.entries((P && P.apps) || {}))
-    for (const m of a.models || [])
-      if (m.api_calls >= 2 && !m.unpriced_calls && (m.tps_median || m.throughput_tok_s))
-        pts.push({ app, m, x: m.cost / m.api_calls * 1000, y: m.tps_median || m.throughput_tok_s, n: m.api_calls });
+  // one dot per page Group by row (S.moneyBy; default app × provider × model)
+  const dims = groupDims(typeof S !== "undefined" && S.moneyBy || ["app", "provider", "model"]);
+  card.querySelector("h3").textContent = `Speed × price — ${groupName(dims)}`;
+  for (const m of groupedModels(dims))
+    if (m.api_calls >= 2 && !m.unpriced_calls && (m.tps_median || m.throughput_tok_s))
+      pts.push({ app: m.id.app, m, x: m.cost / m.api_calls * 1000, y: m.tps_median || m.throughput_tok_s, n: m.api_calls });
   const { unpriced, omitted } = spSpeedOmitted();
   const notes = [];
   if (unpriced) notes.push(`${fmtN(unpriced)} unpriced calls are omitted from the price axis; review them in Pricing.`);
   if (omitted) notes.push(`${fmtN(omitted)} calls of models with no known rate are not on the price axis.`);
   if (!pts.length) { card.insertAdjacentHTML("beforeend", `<div class="empty">No priced data in scope.${notes.map(n => " " + n).join("")}</div>`); return; }
   if (notes.length) card.querySelector("details").insertAdjacentHTML("beforeend", `<p class="q">${notes.join(" ")}</p>`);
-  card.insertAdjacentHTML("beforeend", `<div class="legend"><span style="--c:transparent">Colour = model</span><span style="--c:transparent">Size = calls</span></div>`);
+  card.insertAdjacentHTML("beforeend", `<div class="legend"><span style="--c:transparent">Colour = row</span><span style="--c:transparent">Size = calls</span></div>`);
   const svg = el("svg", { width: "100%", height: 340 }, card);
   drawSpeedPrice(svg, pts);
 }
@@ -64,12 +66,12 @@ function drawSpeedPrice(svg, pts) {
   pts.sort((a, b) => b.n - a.n).forEach((q, i) => {
     const r = 4 + 12 * Math.sqrt(q.n / nmax), cx = sx(q.x), cy = sy(q.y);
     const dot = el("circle", { cx, cy, r, fill: colorOf(q.m.name), "fill-opacity": .75, stroke: surface, "stroke-width": 2 }, svg);
-    hover(dot, `<b>${escHtml(q.app)} → ${escHtml(disp(q.m.name))}</b><br>${q.n} calls · ${Math.round(q.y)} tok/s<br>`
+    hover(dot, `<b>${escHtml(q.m.label)}</b><br>${q.n} calls · ${Math.round(q.y)} tok/s<br>`
       + `${q.x ? fmt$(q.x) + " / 1k req" : "zero observed cost"} · reported ${fmt$(q.m.actual_cost || 0)} · estimated ${fmt$(q.m.estimated_cost || 0)}${q.m.unpriced_calls ? ` · ${fmtN(q.m.unpriced_calls)} unpriced` : ""} · p95 ${((q.m.lat_p95_ms || 0) / 1000).toFixed(1)}s`, q.m.name);
     if (i < 4) {
       const left = cx > W * 0.6;
       el("text", { x: cx + (left ? -r - 4 : r + 4), y: cy + 4, class: "lab", "text-anchor": left ? "end" : "start" }, svg)
-        .textContent = `${q.app} · ${disp(q.m.name).slice(0, 16)}`;
+        .textContent = q.m.label.slice(0, 30);
     }
   });
 }

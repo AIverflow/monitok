@@ -55,15 +55,15 @@ def test_scorecard_export_matches_filtered_table(dashboard_server, capture_line)
         try:
             page = _open(browser, port, "/scope?period=day&apps=alpha,beta")
             page.wait_for_selector("#mx table.amt tbody tr", timeout=15000)
-            for view in ("model", "app"):
-                page.click(f'#mx [data-view="{view}"]')
+            for view, dims in (("model", "app,provider,model"), ("app", "app")):
+                page.goto(f"http://127.0.0.1:{port}/scope?period=day&apps=alpha,beta&scopeBy={dims}", wait_until="networkidle")
                 page.wait_for_selector("#mx table.amt tbody tr")
                 shown = page.locator("#mx table.amt tbody tr").count()
                 name, text = _download(page, page.locator("#mx .xp-bar"), "csv")
                 rows = _csv_rows(text)
                 assert len(rows) - 1 == shown and shown == 2
                 assert {r[0] for r in rows[1:]} == {"alpha", "beta"}
-                assert name.startswith("scope-scorecard" + ("-by-app" if view == "app" else "") + "-day-")
+                assert name.startswith("scope-scorecard-by-" + dims.replace(",", "-") + "-day-")
                 assert name.endswith(".csv")
                 jname, jtext = _download(page, page.locator("#mx .xp-bar"), "json")
                 data = json.loads(jtext)

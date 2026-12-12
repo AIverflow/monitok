@@ -27,7 +27,7 @@ CARD_TITLES = [
     "Quadrant A",
     "Quadrant B",
     "Model report cards",
-    "App",  # "App × model — speed × price"
+    "Scorecard by",  # the scorecard, titled by the Group by switch
 ]
 
 
@@ -234,7 +234,7 @@ def test_scorecard_is_one_table_with_heat_colours(dashboard_server, capture_line
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             seen = {}
             for path in ("scope", "health"):
-                page.goto(f"http://127.0.0.1:{port}/{path}?period=day", wait_until="networkidle")
+                page.goto(f"http://127.0.0.1:{port}/{path}?period=day&scopeBy=app,provider,model&healthBy=app,provider,model", wait_until="networkidle")
                 page.wait_for_selector("table.amt tbody tr")
                 seen[path] = page.evaluate(read)
             # /scope adds an Activity column (no sort key) and the app/model view switch; the rest is shared

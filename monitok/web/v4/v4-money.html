@@ -25,7 +25,7 @@
 
 <main id="main">
   <div id="money">
-    <div class="sec">Where the money goes <label class="dimension-pick">Group by <select id="moneyGroupBy"><option value="app">App</option><option value="provider">Provider</option><option value="model">Model</option></select></label></div>
+    <div class="sec">Where the money goes <span id="moneyGroupBy" title="Applies to every chart and table of this page"></span></div>
     <div class="two" id="row-spend"></div>
     <div class="two" id="row-burnup"></div>
     <div class="sec">Where the cost comes from <span>— which token type makes the bill: share of tokens against share of cost</span></div>
@@ -66,16 +66,16 @@
 "use strict";
 // Money page: charts only. Shared core = app.js, filters = filters.js. Each chart lives in its own marker block.
 mountHeader({ active: "money" });
-Object.assign(S, { moneyBy: "model" });
-const pageUrlOut = u => S.moneyBy === "model" ? u.searchParams.delete("moneyBy") : u.searchParams.set("moneyBy", S.moneyBy);
-const pageUrlIn = q => { if (["app", "provider", "model"].includes(q.get("moneyBy"))) S.moneyBy = q.get("moneyBy"); };
+Object.assign(S, { moneyBy: groupLoad("money") });
+const pageUrlOut = u => u.searchParams.set("moneyBy", S.moneyBy.join(","));
+const pageUrlIn = q => { if (q.get("moneyBy")) S.moneyBy = groupDims(q.get("moneyBy").split(",").map(x => x.trim()).filter(x => GROUP_DIMS.includes(x))); };
 
 // Each chart is a function chartX(box) in v4/charts/<name>.js: it appends ONE card to `box` (spend appends two, one per box it is given) and draws from P.
 // Order inside a row = call order below (whereItGoesCard prepends). ROWS = page order. In row-burnup the right column stays empty without limit reads.
 const ROWS = ["row-spend", "row-burnup", "tokenGridRow", "cacheMiniRow", "cacheDocRow", "row-d", "row-f", "billWaterfallRow", "leversRow", "row-breakdown"];
 function renderPage() {
   ROWS.forEach(id => $(id).innerHTML = "");
-  $("moneyGroupBy").value = S.moneyBy;
+  groupPicker($("moneyGroupBy"), "money", S.moneyBy, dims => { S.moneyBy = dims; syncUrl(); if (P) renderPage(); });
   if (!P) { $("row-spend").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nothing selected in one of the groups — pick at least one app, provider and model.</div>`; return; }
   const ranked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => b.cost - a.cost || b.api_calls - a.api_calls).map(m => m.name);
   assignColors(ranked);
@@ -84,23 +84,23 @@ function renderPage() {
   chartSpend(box("row-spend"), box("row-breakdown"));
   chartBurnup(box("row-burnup"));
   chartLimits(box("row-burnup"));   // adds nothing when the window holds no limit read
-  chartTokenDollarsGrid(box("tokenGridRow"));
-  chartCacheMini(box("cacheMiniRow"));
-  chartCacheCurve(box("cacheMiniRow"), { id: "cacheCurveTop", title: "Price paid vs cache share, top models", topBlock: "cache-curve-top", choices: "8,16", rowsLike: "cache-cells" });
-  chartCacheDoc(box("cacheDocRow"));
+  withGroupedModels(S.moneyBy, () => chartTokenDollarsGrid(box("tokenGridRow")));
+  const perModel = "provider × model (prices are per model)";
+  groupIgnored(S.moneyBy, box("cacheMiniRow"), perModel, () => {
+    chartCacheMini(box("cacheMiniRow"));
+    chartCacheCurve(box("cacheMiniRow"), { id: "cacheCurveTop", title: "Price paid vs cache share, top models", topBlock: "cache-curve-top", choices: "8,16", rowsLike: "cache-cells" });
+  });
+  groupIgnored(S.moneyBy, box("cacheDocRow"), perModel, () => chartCacheDoc(box("cacheDocRow")));
   chartSpeedPrice(box("row-d"));
-  chartPriceVolume(box("row-d"));
-  chartHealthValue(box("row-f"));
+  withGroupedModels(S.moneyBy, () => chartPriceVolume(box("row-d")));
+  withGroupedModels(S.moneyBy, () => chartHealthValue(box("row-f")));
   chartWhenYouWork(box("row-f"));
-  chartBillWaterfall(box("billWaterfallRow"));
-  chartBillTable(box("billWaterfallRow"));
-  chartLevers(box("leversRow"));
-  chartLeversTable(box("leversRow"));
-  chartAppModelHeatmap(box("row-breakdown"));
+  groupIgnored(S.moneyBy, box("billWaterfallRow"), perModel, () => { chartBillWaterfall(box("billWaterfallRow")); chartBillTable(box("billWaterfallRow")); });
+  groupIgnored(S.moneyBy, box("leversRow"), perModel, () => { chartLevers(box("leversRow")); chartLeversTable(box("leversRow")); });
+  chartAppModelHeatmap(box("row-breakdown"));   // its own app × model grid
   topNFill();
 }
 
-$("moneyGroupBy").addEventListener("change", ev => { S.moneyBy = ev.target.value; syncUrl(); if (P) renderPage(); });
 
 bootScope();
 </script>

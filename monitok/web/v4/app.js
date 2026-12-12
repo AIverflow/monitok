@@ -71,7 +71,7 @@ const cacheRate = o => { const n = (o.tokens_cache_read || 0) + (o.tokens_cache_
 const base = n => n.replace(/^[A-Z]{2}-/, "").replace(/-\d{8}$/, "").replace(/^[a-z0-9.-]+\//, "");
 function providerFor(n) { const un = UNIVERSE[uniKey()]; return un && un.models.find(m => m.name === n)?.provider || ""; }
 function identityLabel(n) { const provider = providerFor(n); return provider ? `${provider} · ${n}` : n; }
-function disp(n) { const un = UNIVERSE[uniKey()], dup = un && un.models.filter(m => base(m.name) === base(n)).length > 1;
+function disp(n) { if (GROUP_META.has(n)) return GROUP_META.get(n).label; const un = UNIVERSE[uniKey()], dup = un && un.models.filter(m => base(m.name) === base(n)).length > 1;
   return dup ? `${base(n)} · ${providerFor(n) || n.slice(0, 2)}` : base(n); }
 const FAMILIES = [[/claude|opus|sonnet|haiku/, "Claude"], [/deepseek/, "DeepSeek"], [/glm/, "GLM"], [/qwen|qwq/, "Qwen"], [/gpt|^o\d/, "GPT"], [/gemini|gemma/, "Gemini"],
   [/llama/, "Llama"], [/mistral|mixtral|codestral|devstral|magistral/, "Mistral"], [/kimi/, "Kimi"], [/minimax/, "MiniMax"], [/grok/, "Grok"], [/nemotron/, "Nemotron"],
@@ -101,7 +101,7 @@ function assignColors(ranked, colorRanked = ranked) {
     PAGE_COLORS.set(n, c); used.add(c.toLowerCase());
   }
 }
-const modelColor = n => PAGE_COLORS.get(n) || MODEL_COLORS[n] || MODEL_COLORS[base(n)]
+const modelColor = n => GROUP_META.get(n)?.color || PAGE_COLORS.get(n) || MODEL_COLORS[n] || MODEL_COLORS[base(n)]
   || (typeof COLOR_PALETTE !== "undefined" && COLOR_PALETTE.length ? paletteFor(n) : DEFAULT_COLOR);
 const colorOf = modelColor;
 const slotOf = n => { const i = TOP_ORDER.indexOf(n); return i < 0 ? 99 : i; };
@@ -157,43 +157,130 @@ function seriesBy(keyFn, valueFn) {
   }
   return out;
 }
-// Build chart series from already scoped API data. Apps are aligned by timestamp because
-// the series table omits buckets where that app had no traffic.
-function groupedDaily(dimension, measure) {
-  let buckets = P.daily || [];
-  const totals = new Map(), values = new Map();
-  const add = (key, value, ts) => {
-    if (!totals.has(key)) { totals.set(key, 0); values.set(key, new Map()); }
-    totals.set(key, totals.get(key) + value);
-    const byTs = values.get(key); byTs.set(ts, (byTs.get(ts) || 0) + value);
-  };
-  if (dimension === "app") {
-    const byTs = new Map(buckets.map(bucket => [bucket.ts, bucket]));
-    for (const [app, perTs] of seriesBy(r => r.app, measure === MEAS.calls ? r => r.api_calls : r => r.cost)) {
-      for (const [ts, value] of perTs) {
-        if (!byTs.has(ts)) byTs.set(ts, { ts });
-        add(app, value, ts);
-      }
-    }
-    buckets = [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts));
-  } else {
-    for (const bucket of buckets) for (const model of bucket.models || []) {
-      const key = dimension === "provider" ? (model.provider || "unknown") : model.name;
-      const value = measure.f(model) || 0;
-      add(key, value, bucket.ts);
-    }
+// ============================ grouping (App / Provider / Model) ============================
+// Group keys of the last groupedModels() call: disp() and colorOf() answer for them, so a chart drawn from grouped
+// rows (name = group key) labels and colours them without knowing about grouping. Keys never equal a model name.
+const GROUP_META = new Map();
+// Run draw(); the cards it adds to `box` get a grey note when the page grouping is not what they can show (`kept` = their own grouping).
+function groupIgnored(dims, box, kept, draw) {
+  const before = new Set(box.children); draw();
+  dims = groupDims(dims); if (isModelView(dims)) return;
+  for (const card of box.children) if (!before.has(card) && card.classList.contains("card"))
+    card.insertAdjacentHTML("beforeend", `<p class="q group-note">Shown by ${kept}: Group by does not apply to this chart.</p>`);
+}
+// Run draw() with P.models replaced by the rows grouped by `dims` (provider × model = P.models as is), then restore it.
+function withGroupedModels(dims, draw) {
+  dims = groupDims(dims);
+  if (isModelView(dims) || !P) return draw();
+  const keep = P.models, keepDaily = P.daily; P.models = groupedModels(dims); P.daily = groupedDailyModels(dims);
+  try { return draw(); } finally { P.models = keep; P.daily = keepDaily; }
+}
+// P.daily with each bucket's models[] regrouped by `dims`, rebuilt from the series table (additive columns; avg_latency and
+// avg_prompt_tokens from their sums). The series carries no percentiles, so p95_latency is absent in a grouped bucket.
+function groupedDailyModels(dims) {
+  const per = new Map();
+  for (const r of seriesRows()) {
+    const key = groupOf(dims, r).key;
+    if (!per.has(r.ts)) per.set(r.ts, new Map());
+    const m = per.get(r.ts);
+    if (!m.has(key)) m.set(key, { name: key, provider: r.provider, api_calls: 0, errors: 0, cost: 0, tokens_in: 0, tokens_out: 0, tokens_cache_read: 0, tokens_cache_hit: 0, tokens_cache_write: 0, tokens_reasoning: 0, latency_sum_s: 0, latency_count: 0 });
+    const a = m.get(key);
+    for (const k of ["api_calls", "errors", "cost", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_hit", "tokens_cache_write", "tokens_reasoning", "latency_sum_s", "latency_count"]) a[k] += r[k] || 0;
   }
-  const rankedTotals = new Map();
-  if (dimension === "app") for (const [key, entry] of Object.entries(P.apps || {})) rankedTotals.set(key, measure === MEAS.calls ? entry.totals.api_calls || 0 : entry.totals.cost || 0);
-  else if (dimension === "provider") for (const [key, entry] of Object.entries(P.providers || {})) rankedTotals.set(key, measure === MEAS.calls ? entry.api_calls || 0 : entry.cost || 0);
-  else for (const model of P.models || []) rankedTotals.set(model.name, measure.f(model) || 0);
-  const entities = [...rankedTotals].map(([key, total]) => ({
-    key, total,
-    label: dimension === "model" ? disp(key) : key,
-    color: dimension === "model" ? colorOf(key) : dimension === "provider" ? providerColor(key) : appColor(key),
-    values: buckets.map(bucket => values.get(key)?.get(bucket.ts) || 0),
-  }));
-  return { buckets, total: measure === MEAS.calls ? P.totals.api_calls || 0 : P.totals.cost || 0, entities };
+  return (P.daily || []).map(b => ({ ...b, models: [...(per.get(b.ts) || new Map()).values()].map(a => ({ ...a,
+    avg_latency: a.latency_count ? a.latency_sum_s / a.latency_count : 0,
+    avg_prompt_tokens: a.api_calls ? (a.tokens_in + a.tokens_cache_read + a.tokens_cache_write) / a.api_calls : 0 })) }));
+}
+// A grouping = 1 to 3 of GROUP_DIMS, in that order. ["provider","model"] keys by the prefixed model name (the classic
+// per-model view, model colours); ["model"] alone merges one model across providers (base name); every other mix keys
+// by the joined parts. Old string dimensions map through GROUP_LEGACY.
+const GROUP_DIMS = ["app", "provider", "model"];
+const GROUP_LEGACY = { app: ["app"], provider: ["provider"], model: ["provider", "model"] };
+const groupDims = g => { const d = Array.isArray(g) ? g : GROUP_LEGACY[g] || GROUP_LEGACY.model; const out = GROUP_DIMS.filter(x => d.includes(x)); return out.length ? out : GROUP_LEGACY.model; };
+const isModelView = dims => dims.length === 2 && dims[0] === "provider" && dims[1] === "model";
+const groupName = dims => dims.map(d => d === "app" ? "app" : d).join(" × ");
+// Row (series row: app, provider, model) -> {key, label, color} under `dims`.
+function groupOf(dims, r) {
+  if (isModelView(dims)) return { key: r.model, label: `${r.provider || "unknown"} · ${base(r.model)}`, color: colorOf(r.model) };
+  if (dims.length === 1 && dims[0] === "app") return { key: r.app, label: r.app, color: appColor(r.app) };
+  if (dims.length === 1 && dims[0] === "provider") return { key: r.provider || "unknown", label: r.provider || "unknown", color: providerColor(r.provider || "unknown") };
+  const parts = dims.map(d => d === "model" ? base(r.model) : d === "provider" ? (r.provider || "unknown") : r.app);
+  const key = parts.join(" · ");
+  return { key, label: key, color: dims.length === 1 ? colorOf(r.model) : paletteFor(key) };
+}
+// Page-level grouping switch: three toggle buttons, at least one stays on. State in localStorage `v4.groupBy.<page>`.
+function groupLoad(page, fallback = GROUP_LEGACY.model) {
+  try { const v = JSON.parse(localStorage.getItem("v4.groupBy." + page)); if (Array.isArray(v)) return groupDims(v); } catch (e) {}
+  return fallback.slice();
+}
+function groupPicker(host, page, dims, onChange) {
+  host.innerHTML = `<span class="gp-lab">Group by</span>` + GROUP_DIMS.map(d => `<button type="button" class="gp-btn" data-dim="${d}" aria-pressed="${dims.includes(d)}">${d[0].toUpperCase() + d.slice(1)}</button>`).join("");
+  host.classList.add("group-pick");
+  host.querySelectorAll(".gp-btn").forEach(b => b.onclick = () => {
+    const d = b.dataset.dim, on = dims.includes(d);
+    if (on && dims.length === 1) return;   // at least one dimension
+    dims = groupDims(on ? dims.filter(x => x !== d) : [...dims, d]);
+    host.querySelectorAll(".gp-btn").forEach(x => x.setAttribute("aria-pressed", dims.includes(x.dataset.dim)));
+    try { localStorage.setItem("v4.groupBy." + page, JSON.stringify(dims)); } catch (e) {}
+    onChange(dims);
+  });
+}
+// Model-shaped rows grouped by `dims`, for charts that read per-model aggregates (scores, latency, prices).
+// Source = periods[p].apps[app].models (one row per app × provider × model). A group of one source row keeps it as is
+// (exact); a merged group sums counts, tokens and cost and takes call-weighted means of the rest, so its percentiles,
+// medians and list rates are approximate (`merged` = number of source rows). Each row gets {name: key, label, color}.
+const GROUP_SUM = ["api_calls", "requests", "errors", "errors_4xx", "errors_5xx", "cost", "cost_in", "cost_out", "cost_cache_read", "cost_cache_write", "cost_unsplit",
+  "actual_cost", "estimated_cost", "actual_calls", "estimated_calls", "unpriced_calls", "free_calls", "incomplete_calls", "reasoning_calls", "rate_limited", "outages",
+  "tokens", "tokens_in", "tokens_in_uncached", "tokens_out", "tokens_out_reporting", "tokens_reasoning", "tokens_cache_read", "tokens_cache_hit", "tokens_cache_write", "total_dur_s", "total_out"];
+const GROUP_MEAN = ["avg_latency", "p95_latency", "lat_avg_ms", "lat_p50_ms", "lat_p90_ms", "lat_p95_ms", "lat_max_ms", "tps_median", "tps_p95", "tps_overall", "throughput_tok_s",
+  "slow_rate", "incomplete_rate", "in_per_mtok", "out_per_mtok", "cache_read_per_mtok", "cache_write_per_mtok", "tps_per_dollar", "avg_prompt_tokens", "avg_request_msgs", "context_length"];
+function groupedModels(dimension) {
+  const dims = groupDims(dimension), groups = new Map();
+  for (const [app, entry] of Object.entries(P.apps || {})) for (const m of entry.models || []) {
+    const g = groupOf(dims, { app, provider: m.provider, model: m.name });
+    if (!groups.has(g.key)) groups.set(g.key, { g, rows: [], id: { app: dims.includes("app") ? app : "", provider: dims.includes("provider") ? m.provider : "", model: dims.includes("model") ? m.name : "" } });
+    groups.get(g.key).rows.push(m);
+  }
+  const out = [];
+  for (const { g, rows, id } of groups.values()) {
+    let row;
+    if (rows.length === 1) row = { ...rows[0] };
+    else {
+      row = { provider: [...new Set(rows.map(r => r.provider))].join(", "), price_source: rows.some(r => r.price_source === "unknown") ? "unknown" : rows[0].price_source };
+      for (const k of GROUP_SUM) row[k] = rows.reduce((a, r) => a + (r[k] || 0), 0);
+      for (const k of GROUP_MEAN) { let w = 0, v = 0, any = false;
+        for (const r of rows) if (r[k] != null) { any = true; const c = r.api_calls || 0; w += c; v += r[k] * c; }
+        row[k] = any ? (w ? v / w : null) : null; }
+    }
+    // id = the group's own app / provider / model ("" when that dimension is off; model = a prefixed name of the group)
+    out.push(Object.assign(row, { name: g.key, label: g.label, color: g.color, merged: rows.length, src: rows, id }));
+  }
+  const pal = typeof COLOR_PALETTE !== "undefined" ? COLOR_PALETTE : [];
+  if (pal.length && (dims.length > 1 && !isModelView(dims) || dims[0] === "model" && dims.length === 1))
+    [...out].sort((a, b) => (b.cost || 0) - (a.cost || 0) || b.api_calls - a.api_calls || a.name.localeCompare(b.name)).forEach((e, i) => e.color = pal[i % pal.length]);
+  GROUP_META.clear();   // provider × model keys are model names: they keep the page's own model colours and labels
+  if (!isModelView(dims)) for (const r of out) GROUP_META.set(r.name, { label: r.label, color: r.color });
+  return out;
+}
+// Build chart series from the series table (one row per ts, app, provider, model), grouped by `dimension`
+// (a GROUP_DIMS list or a legacy string). Buckets are aligned by timestamp, never by position.
+function groupedDaily(dimension, measure) {
+  const dims = groupDims(dimension);
+  const byTs = new Map((P.daily || []).map(bucket => [bucket.ts, bucket]));
+  const ents = new Map();
+  for (const r of seriesRows()) {
+    const g = groupOf(dims, r), v = measure.f(r) || 0;
+    if (!byTs.has(r.ts)) byTs.set(r.ts, { ts: r.ts });
+    if (!ents.has(g.key)) ents.set(g.key, { ...g, total: 0, byTs: new Map() });
+    const e = ents.get(g.key); e.total += v; e.byTs.set(r.ts, (e.byTs.get(r.ts) || 0) + v);
+  }
+  const buckets = [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts));
+  const entities = [...ents.values()].map(e => ({ key: e.key, total: e.total, label: e.label, color: e.color, values: buckets.map(b => e.byTs.get(b.ts) || 0) }));
+  // Mixed keys (not one plain dimension): hash colours collide, so hand out palette slots by size, biggest first.
+  const pal = typeof COLOR_PALETTE !== "undefined" ? COLOR_PALETTE : [];
+  if (pal.length && (dims.length > 1 && !isModelView(dims) || dims[0] === "model" && dims.length === 1))
+    [...entities].sort((a, b) => b.total - a.total || a.key.localeCompare(b.key)).forEach((e, i) => e.color = pal[i % pal.length]);
+  return { buckets, total: measure === MEAS.calls ? P.totals.api_calls || 0 : P.totals.cost || 0, entities, dims };
 }
 // HTTP status codes are semantic: 429 warn, 5xx crit, other 4xx serious, network/timeout/anything else muted.
 const statusColor = n => { const c = +n; return c === 429 ? css("--warn") : c >= 500 && c < 600 ? css("--crit") : c >= 400 && c < 500 ? css("--serious") : css("--muted"); };

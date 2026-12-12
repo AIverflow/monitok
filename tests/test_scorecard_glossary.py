@@ -13,7 +13,7 @@ from playwright.sync_api import sync_playwright
 LAUNCH_ARGS = ["--disable-dev-shm-usage", "--disable-gpu"]
 TIMEOUT = 30000
 
-HEADERS = ["App", "Model", "Health", "Calls", "Err", "Avg", "p95", "tok/s", "Slow", "Drift", "Cache",
+HEADERS = ["App", "Provider", "Model", "Health", "Calls", "Err", "Avg", "p95", "tok/s", "Slow", "Drift", "Cache",
            "Mix · cache", "Prompt", "Cost", "$/1k calls", "$/1M tok", "Value", "Verdict"]
 
 
@@ -32,11 +32,11 @@ def test_scorecard_glossary_on_scope_and_health(dashboard_server, capture_line):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             for path in ("scope", "health"):
-                page.goto(f"http://127.0.0.1:{port}/{path}?period=day", wait_until="networkidle")
+                page.goto(f"http://127.0.0.1:{port}/{path}?period=day&scopeBy=app,provider,model&healthBy=app,provider,model", wait_until="networkidle")
                 page.wait_for_selector("table.amt tbody tr")
                 heads = [h.strip(" \u25be\u25b4") for h in page.locator("table.amt thead tr:last-child th").all_inner_texts()]
                 # /scope has one extra Activity column after Model, and its glossary ends with an Activity entry
-                expected = HEADERS[:2] + ["Activity"] + HEADERS[2:] if path == "scope" else HEADERS
+                expected = HEADERS[:3] + ["Activity"] + HEADERS[3:] if path == "scope" else HEADERS
                 assert heads == expected, (path, heads)
                 gl = page.locator(".amt-gl")
                 assert gl.count() == 1, path
