@@ -1,4 +1,4 @@
-"""/money "Cache curve" + "Saved by cache" (charts/cache-curve.js). Rates: haiku-4-5 1.00 / 0.10 / write 1.25, deepseek-v4-flash 0.15 / 0.003 per 1M."""
+"""/cache "Cache curve" + "Saved by cache" (charts/cache-curve.js). Rates: haiku-4-5 1.00 / 0.10 / write 1.25, deepseek-v4-flash 0.15 / 0.003 per 1M."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_lines_factors_and_saved(dashboard_server, capture_line):
         browser = p.chromium.launch(args=["--disable-gpu"])
         try:
             page = browser.new_page(viewport={"width": 1400, "height": 1000})
-            page.goto(f"http://127.0.0.1:{port}/money?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/cache?period=day", wait_until="networkidle")
             page.locator("#cacheCurveTop svg").wait_for()
             lines = page.locator("#cacheCurveTop path[data-model]").evaluate_all(
                 "els => Object.fromEntries(els.map(e => [e.dataset.model, [parseFloat(e.dataset.y0), parseFloat(e.dataset.y1), e.dataset.factor]]))")
@@ -60,7 +60,7 @@ def test_hover_isolates_a_model_and_mini_versions(dashboard_server, capture_line
         browser = p.chromium.launch(args=["--disable-gpu"])
         try:
             page = browser.new_page(viewport={"width": 1400, "height": 1600})
-            page.goto(f"http://127.0.0.1:{port}/money?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/cache?period=day", wait_until="networkidle")
             page.locator("#cacheCurveTop svg").wait_for()
             page.locator('#cacheCurveTop .cc-list [data-label="AN-claude-haiku-4-5"]').hover()
             ops = page.locator("#cacheCurveTop [data-mm]").evaluate_all("els => els.map(e => [e.dataset.mm, e.style.opacity])")
@@ -105,7 +105,7 @@ def test_base_rate_is_the_pair_with_most_tokens_and_top_choices(dashboard_server
         browser = p.chromium.launch(args=["--disable-gpu"])
         try:
             page = browser.new_page(viewport={"width": 1400, "height": 1600})
-            page.goto(f"http://127.0.0.1:{port}/money?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/cache?period=day", wait_until="networkidle")
             page.locator("#cacheCurveTop svg").wait_for()
             assert page.locator("#cacheCurveTop button[data-scale]").count() == 0                       # log only, no scale switch
             assert [b.text_content() for b in page.locator("#cacheCurveTop .topn button").all()] == ["8", "16"]

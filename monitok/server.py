@@ -710,6 +710,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         Self-contained like the other v4 pages; filters go to the API server-side."""
         self._serve_static("/v4/v4-scope.html")
 
+    def _cache(self) -> None:
+        """Cache page: hit share and savings charts (``v4/v4-cache.html``)."""
+        self._serve_static("/v4/v4-cache.html")
+
     def _money(self) -> None:
         """Money page: spend, price and value charts (``v4/v4-money.html``)."""
         self._serve_static("/v4/v4-money.html")
@@ -941,6 +945,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._scope()
         elif path in ("/money", "/money.html"):
             self._money()
+        elif path in ("/cache", "/cache.html"):
+            self._cache()
         elif path in ("/to-improve", "/to-improve.html"):
             self._to_improve()
         elif path in ("/health", "/health.html"):

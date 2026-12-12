@@ -23,7 +23,7 @@ python3 -m pytest -m e2e -n 4                 # all Playwright tests; conftest t
 python3 -m pytest tests/test_e2e.py -m e2e -v # the one E2E that boots its own server on a free port
 ```
 
-Pages: `/` and `/scope` (home), `/money`, `/health`, `/pricing`.
+Pages: `/` and `/scope` (home), `/money`, `/cache`, `/health`, `/pricing`.
 
 ## Map
 

@@ -14,11 +14,12 @@ Everything stays on your machine, unless you turn on the [OpenTelemetry export](
 
 ### What you see
 
-Four pages, all local. Chart names are the card titles in the UI.
+Five pages, all local. Chart names are the card titles in the UI.
 
 - **`/` (Scope):** KPI cards, Where it goes (app to provider to model flow), Spend by app and model, Watch list (errors grouped into episodes), Over time, Cost by model, Tokens, Health & Value studio, Usage scorecard.
-- **`/money`:** Spend over time, Spend by model (or by app or provider), App × model cost, Burn-up, Subscription limits (Claude and Codex windows), Token share vs cost share, Cache discount, Price paid vs cache share, Speed × price, Price × volume, When you work, Why the cost changed, Savings levers.
-- **`/health`:** Provider health, Errors over time, Latency range per model, Bubble timeline, Cache hit per model, Context size per call, Model report cards, Subscription limit alerts.
+- **`/money`:** Spend over time, Spend by model (or by app or provider), App × model cost, Burn-up, Subscription limits (Claude and Codex windows), Token share vs cost share, Speed × price, Price × volume, When you work, Why the cost changed, Savings levers.
+- **`/cache`:** Cache hit per model, Cache discount, Price paid vs cache share.
+- **`/health`:** Provider health, Errors over time, Latency range per model, Bubble timeline, Context size per call, Model report cards, Subscription limit alerts.
 - **`/pricing`:** the rate used for every model, with manual overrides when a rate is wrong.
 
 Costs are estimates, except the cost OpenRouter reports in its answers.

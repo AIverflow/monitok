@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cache — Monitok</title>
+<link rel="stylesheet" href="/v4/app.css">
+<link rel="stylesheet" href="/v4/filters.css">
+<link rel="stylesheet" href="/v4/blocks.css">
+</head>
+<body data-theme="dark">
+<header></header>
+<div id="scope"></div>
+
+<main id="main">
+  <div id="cache">
+    <div class="sec">Cache hit <span>— share of the prompt read from cache, per provider × model</span></div>
+    <div class="two" id="cacheHitRow"></div>
+    <div class="sec">Cache savings <span>— what you pay per 1M prompt tokens as more of the prompt comes from cache</span></div>
+    <div class="two" id="cacheMiniRow"></div>
+    <div id="cacheDocRow"></div>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script src="/v4/app.js"></script>
+<script src="/v4/filters.js"></script>
+<script src="/v4/blocks.js"></script>
+<script src="/v4/charts/cache-hit.js"></script>
+<script src="/v4/charts/spend.js"></script>
+<script src="/v4/charts/levers.js"></script>
+<script src="/v4/charts/cache-curve.js"></script>
+<script>
+"use strict";
+// Cache page: charts only, per provider x model (no Group by). Shared core = app.js, filters = filters.js.
+mountHeader({ active: "cache" });
+
+const ROWS = ["cacheHitRow", "cacheMiniRow", "cacheDocRow"];
+function renderPage() {
+  ROWS.forEach(id => $(id).innerHTML = "");
+  if (!P) { $("cacheHitRow").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nothing selected in one of the groups — pick at least one app, provider and model.</div>`; return; }
+  const ranked = [...P.models].filter(m => m.cost > 0 || m.api_calls).sort((a, b) => b.cost - a.cost || b.api_calls - a.api_calls).map(m => m.name);
+  assignColors(ranked);
+  const box = id => $(id);
+  chartCacheHit(box("cacheHitRow"));
+  chartCacheMini(box("cacheMiniRow"));
+  chartCacheCurve(box("cacheMiniRow"), { id: "cacheCurveTop", title: "Price paid vs cache share, top models", topBlock: "cache-curve-top", choices: "8,16", rowsLike: "cache-cells" });
+  chartCacheDoc(box("cacheDocRow"));
+  topNFill();
+}
+
+bootScope();
+</script>
+</body>
+</html>

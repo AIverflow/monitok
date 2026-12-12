@@ -30,9 +30,6 @@
     <div class="two" id="row-burnup"></div>
     <div class="sec">Where the cost comes from <span>— which token type makes the bill: share of tokens against share of cost</span></div>
     <div id="tokenGridRow"></div>
-    <div class="sec">Cache savings <span>— what you pay per 1M prompt tokens as more of the prompt comes from cache</span></div>
-    <div class="two" id="cacheMiniRow"></div>
-    <div id="cacheDocRow"></div>
     <div class="sec">Price, health and activity <span>— price against speed, volume and health, and when you work</span></div>
     <div class="two" id="row-d"></div>
     <div class="two" id="row-f"></div>
@@ -59,7 +56,6 @@
 <script src="/v4/charts/when-you-work.js"></script>
 <script src="/v4/charts/levers.js"></script>
 <script src="/v4/charts/token-dollars.js"></script>
-<script src="/v4/charts/cache-curve.js"></script>
 <script src="/v4/charts/bill-waterfall.js"></script>
 <script src="/v4/charts/limits.js"></script>
 <script>
@@ -72,7 +68,7 @@ const pageUrlIn = q => { if (q.get("moneyBy")) S.moneyBy = groupDims(q.get("mone
 
 // Each chart is a function chartX(box) in v4/charts/<name>.js: it appends ONE card to `box` (spend appends two, one per box it is given) and draws from P.
 // Order inside a row = call order below (whereItGoesCard prepends). ROWS = page order. In row-burnup the right column stays empty without limit reads.
-const ROWS = ["row-spend", "row-burnup", "tokenGridRow", "cacheMiniRow", "cacheDocRow", "row-d", "row-f", "billWaterfallRow", "leversRow", "row-breakdown"];
+const ROWS = ["row-spend", "row-burnup", "tokenGridRow", "row-d", "row-f", "billWaterfallRow", "leversRow", "row-breakdown"];
 function renderPage() {
   ROWS.forEach(id => $(id).innerHTML = "");
   groupPicker($("moneyGroupBy"), "money", S.moneyBy, dims => { S.moneyBy = dims; syncUrl(); if (P) renderPage(); });
@@ -86,11 +82,6 @@ function renderPage() {
   chartLimits(box("row-burnup"));   // adds nothing when the window holds no limit read
   withGroupedModels(S.moneyBy, () => chartTokenDollarsGrid(box("tokenGridRow")));
   const perModel = "provider × model (prices are per model)";
-  groupIgnored(S.moneyBy, box("cacheMiniRow"), perModel, () => {
-    chartCacheMini(box("cacheMiniRow"));
-    chartCacheCurve(box("cacheMiniRow"), { id: "cacheCurveTop", title: "Price paid vs cache share, top models", topBlock: "cache-curve-top", choices: "8,16", rowsLike: "cache-cells" });
-  });
-  groupIgnored(S.moneyBy, box("cacheDocRow"), perModel, () => chartCacheDoc(box("cacheDocRow")));
   chartSpeedPrice(box("row-d"));
   withGroupedModels(S.moneyBy, () => chartPriceVolume(box("row-d")));
   withGroupedModels(S.moneyBy, () => chartHealthValue(box("row-f")));

@@ -18,7 +18,7 @@
     <div id="limitAlertsRow"></div>
     <div class="sec">Latency and context <span>— how requests behave</span></div>
     <div class="two" id="row-b"></div>
-    <div class="sec">Timing and cache <span>— how they change over time</span></div>
+    <div class="sec">Context size <span>— how it changes over time</span></div>
     <div class="two" id="row-c"></div>
     <div class="sec">Speed and predictability</div>
     <div class="two" id="row-d"></div>
@@ -38,7 +38,6 @@
 <script src="/v4/charts/errors-over-time.js"></script>
 <script src="/v4/charts/cut-refused.js"></script>
 <script src="/v4/charts/bubble-timeline.js"></script>
-<script src="/v4/charts/cache-hit.js"></script>
 <script src="/v4/charts/quadrant-a.js"></script>
 <script src="/v4/charts/quadrant-b.js"></script>
 <script src="/v4/charts/report-cards.js"></script>
@@ -65,7 +64,7 @@ function renderPage() {
   const box = id => $(id);
   const dims = S.healthBy, g = draw => withGroupedModels(dims, draw);
   groupIgnored(dims, box("row-a"), "provider, and app × provider for errors", () => { chartProviderHealth(box("row-a")); chartErrorsOverTime(box("row-a")); chartCutRefused(box("row-a")); });
-  g(() => { chartLatencyRange(box("row-b")); chartBubbleTimeline(box("row-b")); chartCacheHit(box("row-c")); chartContextSize(box("row-c"));
+  g(() => { chartLatencyRange(box("row-b")); chartBubbleTimeline(box("row-b")); chartContextSize(box("row-c"));
     chartQuadrantA(box("row-d")); chartQuadrantB(box("row-d")); chartReportCards(box("row-e")); });
   chartAppModelTable(box("row-f"), { dims });
   chartLimitAlerts(box("limitAlertsRow"));   // adds nothing without a limit read or an alert

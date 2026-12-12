@@ -648,7 +648,7 @@ def test_home_is_scope_and_header_has_no_legacy_menu(dashboard_server, capture_l
             page.goto(base + "/", wait_until="networkidle")
             page.wait_for_selector("#kpis .kpi", timeout=15000)
             assert page.locator("header .nav a.on").inner_text() == "Scope"
-            assert [a.inner_text() for a in page.locator("header .nav > a").all()] == ["Scope", "Money", "Health", "To improve"]  # tests run the full edition
+            assert [a.inner_text() for a in page.locator("header .nav > a").all()] == ["Scope", "Money", "Cache", "Health", "To improve"]  # tests run the full edition
             assert page.locator("details.legacy").count() == 0
             assert errors == []
         finally:

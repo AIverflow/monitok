@@ -10,7 +10,7 @@ import pytest
 from monitok import config, server
 from tests.conftest import DEV_PAGES, needs_dev_pages
 
-PUBLIC_OK = ["/", "/scope", "/money", "/health", "/pricing", "/v4/app.js", "/v4/app.css",
+PUBLIC_OK = ["/", "/scope", "/money", "/cache", "/health", "/pricing", "/v4/app.js", "/v4/app.css",
              "/v4/v4-scope.html", "/v4/v4-pricing.html", "/v4/charts/spend.js", "/api/prices"]
 FULL_ONLY = ["/v4", "/v4/", "/v4/index.html", "/v4/v4-showcase.html", "/v4/v4-live.html",
              "/v4/v4-charts.html", "/v4/v4-overview.html", "/v4/shared.css",

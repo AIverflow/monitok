@@ -86,7 +86,7 @@ FULL_ONLY_PATHS = frozenset({
 FULL_ONLY_PREFIXES: tuple[str, ...] = ()
 # v4 pages that stay public; any other /v4/v4-*.html is a full-only mockup.
 PUBLIC_V4_PAGES = frozenset({
-    "/v4/v4-scope.html", "/v4/v4-money.html", "/v4/v4-health.html", "/v4/v4-pricing.html",
+    "/v4/v4-scope.html", "/v4/v4-money.html", "/v4/v4-cache.html", "/v4/v4-health.html", "/v4/v4-pricing.html",
 })
 
 

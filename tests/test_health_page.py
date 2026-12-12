@@ -23,7 +23,6 @@ CARD_TITLES = [
     "Cut and refused responses",
     "Latency range per model",
     "Bubble timeline",
-    "Cache hit per model",
     "Context size per call",
     "Quadrant A",
     "Quadrant B",
@@ -64,11 +63,9 @@ def test_health_charts_keep_fixed_height_and_linear_latency_axis(dashboard_serve
         try:
             page = browser.new_page(viewport={"width": 1400, "height": 900})
             page.goto(f"http://127.0.0.1:{port}/health?period=day", wait_until="networkidle")
-            cache = page.locator(".card", has=page.get_by_role("heading", name="Cache hit per model"))
             latency = page.locator(".card", has=page.get_by_role("heading", name="Latency range per model", exact=False))
-            assert cache.locator("svg").get_attribute("height") == "210"
             context = page.locator(".card", has=page.get_by_role("heading", name="Context size per call"))
-            assert cache.bounding_box()["height"] == pytest.approx(context.bounding_box()["height"], abs=1)
+            assert context.locator("svg").get_attribute("height") == "210"
             plots = [page.locator("#row-d > .card > svg").nth(i).bounding_box() for i in range(2)]
             assert plots[0]["height"] == plots[1]["height"] == 340
             assert plots[0]["y"] == pytest.approx(plots[1]["y"], abs=1)

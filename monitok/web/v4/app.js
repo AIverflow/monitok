@@ -109,7 +109,7 @@ const slotOf = n => { const i = TOP_ORDER.indexOf(n); return i < 0 ? 99 : i; };
 // "Top [5|10|20|All] by <measure>" control. State: ONE localStorage key `v4.topN` = {"<page>:<block>": n}, 0 = All; absent = the default, TOPN_DEFAULT (10, button lit). Placeholders `<span class="topn" data-topn="<block>" data-by="cost">` are filled by topNFill().
 // The page's renderPage() redraws after a click. The rest is always grouped into "Other", never hidden.
 const TOPN_KEY = "v4.topN", TOPN_CHOICES = [5, 10, 20, 0], TOPN_DEFAULT = 10;
-const topNPage = () => /money/.test(location.pathname) ? "money" : /health/.test(location.pathname) ? "health" : "scope";
+const topNPage = () => /money/.test(location.pathname) ? "money" : /cache/.test(location.pathname) ? "cache" : /health/.test(location.pathname) ? "health" : "scope";
 const topNState = (() => { try { const m = JSON.parse(localStorage.getItem(TOPN_KEY) || "{}"); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; } catch (e) { return {}; } })();
 const topNSave = () => { try { Object.keys(topNState).length ? localStorage.setItem(TOPN_KEY, JSON.stringify(topNState)) : localStorage.removeItem(TOPN_KEY); } catch (e) { /* storage blocked: session only */ } };
 const topNChosen = block => { const v = topNState[topNPage() + ":" + block]; return Number.isInteger(v) && v >= 0 ? v : null; };
@@ -625,8 +625,8 @@ document.body.dataset.theme = currentTheme();
 
 // ============================ header ============================
 // Shared header: title, page nav (keeps the query string: period + filters), period tabs, theme switch, "updated" label.
-// Call before bootScope(). `active` = "scope" | "money" | "health" | "pricing" | "to-improve".
-const PAGES = [["scope", "Scope", "/scope"], ["money", "Money", "/money"], ["health", "Health", "/health"],
+// Call before bootScope(). `active` = "scope" | "money" | "cache" | "health" | "pricing" | "to-improve".
+const PAGES = [["scope", "Scope", "/scope"], ["money", "Money", "/money"], ["cache", "Cache", "/cache"], ["health", "Health", "/health"],
   ...(DASHBOARD_EDITION === "full" ? [["to-improve", "To improve", "/to-improve"]] : [])];   // charts still being worked on: full edition only
 // Pricing is reached by the header "Prices" link; the filter bar's page select lists it too.
 const SELECT_PAGES = [...PAGES, ["pricing", "Pricing", "/pricing"]];
