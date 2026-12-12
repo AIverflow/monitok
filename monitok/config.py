@@ -218,6 +218,16 @@ PRICE_GAP_MIN_CALLS = 30
 # much further). Mirrored by LIMIT_RESET_JITTER_S in web/v4/charts/limits.js.
 LIMITS_RESET_JITTER_S = 60
 
+# Cache breaks (aggregator.cache_breaks): a call whose cache share of the prompt is below this is listed.
+CACHE_BREAK_SHARE = 0.8
+# Read 0 and at most this many request messages = a new conversation (class "new"), else a full miss.
+CACHE_BREAK_NEW_MSGS = 2
+# Rows kept in periods[p].cache_breaks (the most recent); "total" stays exact.
+CACHE_BREAK_MAX_ROWS = 2000
+# Prompt cache lifetime in seconds (default write / 1 h write): a longer gap since the session's previous call = probable expiry.
+CACHE_TTL_S = 300
+CACHE_TTL_1H_S = 3600
+
 # Subscription-limit format monitor (alerts only). A (provider, window) read in the
 # last RECENT days but not in the last SILENT hours, while that provider still had
 # chat calls, alerts; so does any limit-looking name the capture could not read in

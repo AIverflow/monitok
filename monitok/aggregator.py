@@ -19,6 +19,11 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from monitok.config import (
+    CACHE_BREAK_MAX_ROWS,
+    CACHE_BREAK_NEW_MSGS,
+    CACHE_BREAK_SHARE,
+    CACHE_TTL_1H_S,
+    CACHE_TTL_S,
     COLOR_PALETTE,
     MODEL_COLORS,
     PERIODS,
@@ -106,6 +111,72 @@ def rate_gaps(records: list[dict], since: datetime, breakdown: Callable | None =
         })
     rows.sort(key=lambda x: (-x["real_cost"], x["provider"], x["model"]))
     return rows
+
+
+CACHE_BREAK_COLS = ("ts", "app", "provider", "model", "share", "written", "request_msgs", "extra_cost", "class",
+                    "session_id", "gap_s", "gap_kind", "write_1h", "reasoning_level", "reasoning_changed")
+
+
+def cache_breaks(records: list[dict], since: datetime, end: datetime | None = None,
+                 keep: Callable | None = None) -> dict:
+    """Calls of ``[since, end)`` whose prompt came little from cache: ``{cols, rows, total}``.
+
+    Share = (read + hit) / (in + read + write), prompt > 0, successful calls only; broken when it is
+    under ``CACHE_BREAK_SHARE``. ``class``: ``new`` (read 0, at most ``CACHE_BREAK_NEW_MSGS``
+    request messages), ``miss`` (read 0, longer conversation), ``partial`` (the rest). The gap to the
+    previous call of the same ``session_id`` is read over ALL *records* of the window (broken or not,
+    whatever *keep* says); ``gap_kind`` = ``expired`` (gap over the cache lifetime, 1 h when the write
+    is a 1 h one) or ``changed`` (shorter gap); rows without session have no gap. ``reasoning_changed``
+    = level differs from the session's previous call (None when unknown). ``extra_cost`` = write x write
+    rate + in x input rate minus the same tokens at the cache-read rate (None without rate).
+    *keep* (record -> bool) scopes the rows only. Rows are time ordered, the newest
+    ``CACHE_BREAK_MAX_ROWS`` are kept, ``total`` is exact. Pure: reads *records*.
+    """
+    last: dict[str, tuple] = {}
+    picked: list[tuple] = []
+    for r in sorted((r for r in records if "ts" in r), key=_rec_dt):
+        dt = _rec_dt(r)
+        if dt < since or (end is not None and dt >= end):
+            continue
+        sid = r.get("session_id") or None
+        prev = last.get(sid) if sid else None
+        if sid:
+            last[sid] = (dt, r.get("reasoning_level"))
+        try:
+            if int(r.get("status")) >= 400:
+                continue
+        except (TypeError, ValueError):
+            pass
+        tin = int(r.get("tokens_in") or 0)
+        read = int(r.get("tokens_cache_read") or 0)
+        hit = int(r.get("tokens_cache_hit") or 0)
+        write = int(r.get("tokens_cache_write") or 0)
+        prompt = tin + read + write
+        if prompt <= 0 or (read + hit) / prompt >= CACHE_BREAK_SHARE:
+            continue
+        if keep is not None and not keep(r):
+            continue
+        picked.append((r, dt, prev, tin, read, hit, write, prompt))
+    rows = []
+    for r, dt, prev, tin, read, hit, write, prompt in picked[-CACHE_BREAK_MAX_ROWS:]:
+        cls = ("new" if int(r.get("request_msgs") or 0) <= CACHE_BREAK_NEW_MSGS else "miss") if read == 0 else "partial"
+        w1h = int(r.get("cache_write_1h") or 0)
+        gap = kind = changed = None
+        if prev is not None:
+            gap = round((dt - prev[0]).total_seconds(), 1)
+            ttl = CACHE_TTL_1H_S if w1h > 0 else CACHE_TTL_S
+            kind = "expired" if gap > ttl else "changed"
+            lvl = r.get("reasoning_level")
+            changed = (lvl != prev[1]) if (lvl and prev[1]) else None
+        provider, model = r.get("provider") or "unknown", r.get("model") or "unknown"
+        rate = rate_for(model, provider, r.get("ts"), prompt)
+        extra = None
+        if rate is not None:
+            extra = round(((write * rate[3] + tin * rate[0]) - (write + tin) * rate[2]) / 1e6, 6)
+        rows.append([r["ts"], r.get("app") or "unknown", provider, model, round((read + hit) / prompt, 4), write,
+                     int(r.get("request_msgs") or 0), extra, cls, r.get("session_id") or None, gap, kind,
+                     w1h if "cache_write_1h" in r else None, r.get("reasoning_level"), changed])
+    return {"cols": list(CACHE_BREAK_COLS), "rows": rows, "total": len(picked)}
 
 
 LIMITS_COLS = ("ts", "provider", "window", "used_pct", "resets_at")

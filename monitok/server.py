@@ -656,6 +656,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                  window[1] if window is not None else None, filt_providers, now)
         if limits is not None:
             response["periods"][period]["limits"], response["meta"]["limits_latest"] = limits
+        response["periods"][period]["cache_breaks"] = aggregator.cache_breaks(
+            all_recs, window[0] if window is not None else start, window[1] if window is not None else None,
+            keep=lambda r: ((filt_apps is None or (r.get("app") or "unknown") in filt_apps)
+                            and (filt_providers is None or (r.get("provider") or "unknown") in filt_providers)
+                            and (filt_models is None or _prefixed_name(r.get("provider") or "unknown", r.get("model") or "unknown") in filt_models)))
         alerts = limits_alerts(now)
         response["meta"]["limits_alerts"] = len(alerts)
         if alerts:
