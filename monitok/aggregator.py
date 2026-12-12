@@ -121,7 +121,7 @@ CACHE_BREAK_COLS = ("ts", "app", "provider", "model", "share", "written", "reque
 
 def cache_breaks(records: list[dict], since: datetime, end: datetime | None = None,
                  keep: Callable | None = None) -> dict:
-    """The newest ``CACHE_BREAK_MAX_ROWS`` cache breaks of the window (rules: ``_cache_break_rows``)."""
+    """The newest cache breaks of the window, ``CACHE_BREAK_MAX_ROWS`` per kind (``new``, partial/miss; rules: ``_cache_break_rows``)."""
     rows, total = _cache_break_rows(records, since, end, keep, CACHE_BREAK_MAX_ROWS)
     return {"cols": list(CACHE_BREAK_COLS), "rows": rows, "total": total}
 
@@ -140,8 +140,9 @@ def _cache_break_rows(records: list[dict], since: datetime, end: datetime | None
     call). ``resent`` = in + write. ``reasoning_changed``
     = level differs from the session's previous call (None when unknown). ``extra_cost`` = write x write
     rate + in x input rate minus the same tokens at the cache-read rate (None without rate).
-    *keep* (record -> bool) scopes the rows only. Rows are time ordered, the newest
-    ``CACHE_BREAK_MAX_ROWS`` are kept, ``total`` is exact. Pure: reads *records*.
+    *keep* (record -> bool) scopes the rows only. Rows are time ordered; with a *limit* the newest
+    *limit* ``new`` rows and the newest *limit* partial/miss rows are kept (two caps, so a burst of
+    first calls never pushes real breaks out), ``total`` is exact. Pure: reads *records*.
     """
     last: dict[tuple, tuple] = {}
     picked: list[tuple] = []
@@ -170,7 +171,13 @@ def _cache_break_rows(records: list[dict], since: datetime, end: datetime | None
             continue
         picked.append((r, dt, prev, tin, read, hit, write, prompt))
     rows = []
-    for r, dt, prev, tin, read, hit, write, prompt in (picked if limit is None else picked[-limit:]):
+    total = len(picked)
+    if limit is not None:
+        # new and partial/miss are capped apart: a burst of first calls must not push real breaks out
+        new = [p[4] == 0 and int(p[0].get("request_msgs") or 0) <= CACHE_BREAK_NEW_MSGS for p in picked]
+        kept = {i for flag in (True, False) for i in [i for i, n in enumerate(new) if n is flag][-limit:]}
+        picked = [p for i, p in enumerate(picked) if i in kept]
+    for r, dt, prev, tin, read, hit, write, prompt in picked:
         cls = ("new" if int(r.get("request_msgs") or 0) <= CACHE_BREAK_NEW_MSGS else "miss") if read == 0 else "partial"
         w1h = int(r.get("cache_write_1h") or 0)
         gap = kind = changed = src = None
@@ -190,7 +197,7 @@ def _cache_break_rows(records: list[dict], since: datetime, end: datetime | None
                      int(r.get("request_msgs") or 0), extra, cls, r.get("session_id") or None, gap, kind,
                      w1h if "cache_write_1h" in r else None, r.get("reasoning_level"), changed,
                      tin + write, src])
-    return rows, len(picked)
+    return rows, total
 
 
 CACHE_HIT_COLS = ("ts", "app", "provider", "model", "share", "resent", "nth")

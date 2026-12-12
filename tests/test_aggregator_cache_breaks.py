@@ -52,6 +52,18 @@ def test_cap_keeps_newest_total_exact(monkeypatch):
     assert [r[0] for r in res["rows"]] == [_rec(i)["ts"] for i in (7, 8, 9)]
 
 
+def test_cap_counts_new_apart_from_partial_and_miss(monkeypatch):
+    # a burst of recent "new" calls must not push older partial/miss breaks out of the rows
+    monkeypatch.setattr(aggregator, "CACHE_BREAK_MAX_ROWS", 3)
+    recs = [_rec(i) for i in range(4)] + [_rec(10 + i, request_msgs=1) for i in range(5)]
+    res = cache_breaks(recs, T0 - timedelta(days=1))
+    rows = _rows(res)
+    assert res["total"] == 9
+    assert [r["ts"] for r in rows if r["class"] == "miss"] == [_rec(i)["ts"] for i in (1, 2, 3)]
+    assert [r["ts"] for r in rows if r["class"] == "new"] == [_rec(10 + i)["ts"] for i in (2, 3, 4)]
+    assert [r["ts"] for r in rows] == sorted(r["ts"] for r in rows)
+
+
 def test_session_gap_over_all_records_and_kind():
     recs = [
         _rec(0, session_id="s", tokens_cache_read=9000),       # fresh, still the previous call
