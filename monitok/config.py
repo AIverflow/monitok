@@ -224,6 +224,8 @@ CACHE_BREAK_SHARE = 0.8
 CACHE_BREAK_NEW_MSGS = 2
 # Rows kept in periods[p].cache_breaks (the most recent); "total" stays exact.
 CACHE_BREAK_MAX_ROWS = 2000
+# Rows kept in periods[p].cache_hits (the most recent); "total" stays exact.
+CACHE_HIT_MAX_ROWS = 20000
 # Prompt cache lifetime in seconds (default write / 1 h write): a longer gap since the session's previous call = probable expiry.
 CACHE_TTL_S = 300
 CACHE_TTL_1H_S = 3600

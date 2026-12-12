@@ -71,7 +71,8 @@ def test_record_without_flag_reports_only_with_reasoning_tokens():
 
 def test_series_carries_additive_columns_and_resample_sums_them():
     table = _compute_series(_mixed(), "1h")
-    assert table["cols"][-5:-3] == ["reasoning_calls", "tokens_out_reporting"]
+    cols = table["cols"]
+    assert cols.index("tokens_out_reporting") == cols.index("reasoning_calls") + 1
     assert sum(r[IX["reasoning_calls"]] for r in table["rows"]) == 2
     assert sum(r[IX["tokens_out_reporting"]] for r in table["rows"]) == 200
     # two buckets merged into one group keep exact sums

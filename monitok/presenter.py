@@ -117,7 +117,8 @@ def _group_starts(timeline: list[str], target_max: int) -> dict[str, str]:
 
 _SERIES_SUMS = ("api_calls", "errors", "cost", "tokens_in", "tokens_out", "tokens_cache_read",
                 "tokens_cache_hit", "tokens_cache_write", "tokens_reasoning", "latency_sum_s",
-                "latency_count", "reasoning_calls", "tokens_out_reporting", "stop_known", "stop_cut", "stop_refusal")
+                "latency_count", "reasoning_calls", "tokens_out_reporting", "stop_known", "stop_cut", "stop_refusal",
+                "break_calls", "break_resent", "break_extra")
 
 
 def _resample_table(table: dict, timeline: list[str], target_max: int) -> dict:
@@ -148,7 +149,7 @@ def _resample_table(table: dict, timeline: list[str], target_max: int) -> dict:
         out = list(key) + [0] * (len(cols) - 4)
         for j, i in enumerate(sums):
             v = merged[key][j]
-            out[i] = round(v, 6 if cols[i] == "cost" else 4) if isinstance(v, float) else v
+            out[i] = round(v, 6 if cols[i] in ("cost", "break_extra") else 4) if isinstance(v, float) else v
         rows.append(out)
     return {"cols": cols, "rows": rows}
 

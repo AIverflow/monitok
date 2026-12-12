@@ -79,11 +79,80 @@ def test_reasoning_changed():
 
 def test_rows_without_session_no_error():
     res = cache_breaks([_rec(0), _rec(1)], T0 - timedelta(days=1))
-    for r in _rows(res):
-        assert r["session_id"] is None and r["gap_s"] is None and r["gap_kind"] is None and r["reasoning_changed"] is None and r["write_1h"] is None
+    rows = _rows(res)
+    assert rows[0]["gap_s"] is None and rows[0]["gap_src"] is None
+    for r in rows:
+        assert r["session_id"] is None and r["reasoning_changed"] is None and r["write_1h"] is None
+
+
+def test_no_session_falls_back_to_same_app_provider_model():
+    recs = [_rec(0), _rec(2), _rec(12), _rec(13, app="other")]
+    rows = _rows(cache_breaks(recs, T0 - timedelta(days=1)))
+    assert [(r["gap_s"], r["gap_kind"], r["gap_src"]) for r in rows] == [
+        (None, None, None), (120.0, "changed", "proxy"), (600.0, "expired", "proxy"), (None, None, None)]
+    assert rows[1]["resent"] == 10 + 1000
+
+
+def test_session_gap_src():
+    rows = _rows(cache_breaks([_rec(0, session_id="s"), _rec(1, session_id="s")], T0 - timedelta(days=1)))
+    assert rows[1]["gap_src"] == "session"
 
 
 def test_keep_scopes_rows_not_gaps():
     recs = [_rec(0, session_id="s", app="a"), _rec(2, session_id="s", app="b")]
     rows = _rows(cache_breaks(recs, T0 - timedelta(days=1), keep=lambda r: r["app"] == "b"))
     assert len(rows) == 1 and rows[0]["gap_s"] == 120.0
+
+
+def test_series_break_columns_match_cache_breaks():
+    recs = [
+        _rec(0, tokens_cache_read=9000),
+        _rec(1, tokens_cache_read=7000, tokens_in=1000, tokens_cache_write=2000),   # partial
+        _rec(2, request_msgs=2),                                                     # new, excluded
+        _rec(3, request_msgs=3),                                                     # miss
+        _rec(4, status=500),
+        _rec(5, request_msgs=4, model="unpriced-model-x"),                           # miss, no rate
+    ]
+    res = cache_breaks(recs, T0 - timedelta(days=1))
+    kept = [r for r in _rows(res) if r["class"] != "new"]
+    series = aggregator._compute_series(recs, "day")
+    rows = [dict(zip(series["cols"], r)) for r in series["rows"]]
+    assert series["cols"][-3:] == ["break_calls", "break_resent", "break_extra"]
+    assert sum(r["break_calls"] for r in rows) == len(kept) == 3
+    assert sum(r["break_resent"] for r in rows) == sum(r["resent"] for r in kept)
+    assert abs(sum(r["break_extra"] for r in rows) - sum(r["extra_cost"] or 0 for r in kept)) < 1e-9
+    assert all(r["class"] != "new" for r in kept) and len(_rows(res)) == 4
+
+
+def test_cache_break_models_per_cause():
+    recs = [
+        _rec(0, session_id="a"),                       # first, miss
+        _rec(1, session_id="a"),                       # changed, miss
+        _rec(2, session_id="a", request_msgs=1),       # changed, new -> excluded
+        _rec(300, session_id="a"),                     # expired, miss
+        _rec(301, session_id="a", tokens_cache_read=7000, tokens_in=1000, tokens_cache_write=2000),  # changed, partial
+        _rec(5, session_id="b", model="unpriced-model-x"),   # first, no rate
+        _rec(6, session_id="a", status=500),
+    ]
+    res = aggregator.cache_break_models(recs, T0 - timedelta(days=1))
+    assert res["cols"] == ["provider", "model", "cause", "breaks", "resent", "extra"]
+    rows = {(r["model"], r["cause"]): r for r in _rows(res)}
+    assert set(rows) == {("claude-haiku-4-5", "first"), ("claude-haiku-4-5", "changed"),
+                         ("claude-haiku-4-5", "expired"), ("unpriced-model-x", "first")}
+    assert len(res["rows"]) == 4
+    ch = rows[("claude-haiku-4-5", "changed")]
+    assert ch["breaks"] == 2 and ch["resent"] == 1010 + 3000
+    assert rows[("unpriced-model-x", "first")]["extra"] == 0
+    full = _rows(cache_breaks(recs, T0 - timedelta(days=1)))
+    want = sum(r["extra_cost"] or 0 for r in full if r["class"] != "new")
+    assert abs(sum(r["extra"] for r in _rows(res)) - want) < 1e-9
+    assert sum(r["breaks"] for r in _rows(res)) == len([r for r in full if r["class"] != "new"])
+
+
+def test_cache_break_models_keep_and_no_cap(monkeypatch):
+    monkeypatch.setattr(aggregator, "CACHE_BREAK_MAX_ROWS", 2)
+    recs = [_rec(i, session_id="a") for i in range(5)] + [_rec(9, provider="Other", model="m")]
+    since = T0 - timedelta(days=1)
+    assert len(cache_breaks(recs, since)["rows"]) == 2
+    res = _rows(aggregator.cache_break_models(recs, since, keep=lambda r: r["provider"] == "Anthropic"))
+    assert sum(r["breaks"] for r in res) == 5 and {r["provider"] for r in res} == {"Anthropic"}

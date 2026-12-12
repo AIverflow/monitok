@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from monitok.config import (
     CACHE_BREAK_MAX_ROWS,
+    CACHE_HIT_MAX_ROWS,
     CACHE_BREAK_NEW_MSGS,
     CACHE_BREAK_SHARE,
     CACHE_TTL_1H_S,
@@ -114,11 +115,19 @@ def rate_gaps(records: list[dict], since: datetime, breakdown: Callable | None =
 
 
 CACHE_BREAK_COLS = ("ts", "app", "provider", "model", "share", "written", "request_msgs", "extra_cost", "class",
-                    "session_id", "gap_s", "gap_kind", "write_1h", "reasoning_level", "reasoning_changed")
+                    "session_id", "gap_s", "gap_kind", "write_1h", "reasoning_level", "reasoning_changed",
+                    "resent", "gap_src")
 
 
 def cache_breaks(records: list[dict], since: datetime, end: datetime | None = None,
                  keep: Callable | None = None) -> dict:
+    """The newest ``CACHE_BREAK_MAX_ROWS`` cache breaks of the window (rules: ``_cache_break_rows``)."""
+    rows, total = _cache_break_rows(records, since, end, keep, CACHE_BREAK_MAX_ROWS)
+    return {"cols": list(CACHE_BREAK_COLS), "rows": rows, "total": total}
+
+
+def _cache_break_rows(records: list[dict], since: datetime, end: datetime | None,
+                      keep: Callable | None, limit: int | None) -> tuple[list[list], int]:
     """Calls of ``[since, end)`` whose prompt came little from cache: ``{cols, rows, total}``.
 
     Share = (read + hit) / (in + read + write), prompt > 0, successful calls only; broken when it is
@@ -126,22 +135,25 @@ def cache_breaks(records: list[dict], since: datetime, end: datetime | None = No
     request messages), ``miss`` (read 0, longer conversation), ``partial`` (the rest). The gap to the
     previous call of the same ``session_id`` is read over ALL *records* of the window (broken or not,
     whatever *keep* says); ``gap_kind`` = ``expired`` (gap over the cache lifetime, 1 h when the write
-    is a 1 h one) or ``changed`` (shorter gap); rows without session have no gap. ``reasoning_changed``
+    is a 1 h one) or ``changed`` (shorter gap); without session the previous call is the last record of the
+    same (app, provider, model) and ``gap_src`` is ``proxy`` (``session`` otherwise, None without previous
+    call). ``resent`` = in + write. ``reasoning_changed``
     = level differs from the session's previous call (None when unknown). ``extra_cost`` = write x write
     rate + in x input rate minus the same tokens at the cache-read rate (None without rate).
     *keep* (record -> bool) scopes the rows only. Rows are time ordered, the newest
     ``CACHE_BREAK_MAX_ROWS`` are kept, ``total`` is exact. Pure: reads *records*.
     """
-    last: dict[str, tuple] = {}
+    last: dict[tuple, tuple] = {}
     picked: list[tuple] = []
     for r in sorted((r for r in records if "ts" in r), key=_rec_dt):
         dt = _rec_dt(r)
         if dt < since or (end is not None and dt >= end):
             continue
         sid = r.get("session_id") or None
-        prev = last.get(sid) if sid else None
-        if sid:
-            last[sid] = (dt, r.get("reasoning_level"))
+        key = ("s", sid) if sid else ("p", r.get("app") or "unknown", r.get("provider") or "unknown",
+                                      r.get("model") or "unknown")
+        prev = last.get(key)
+        last[key] = (dt, r.get("reasoning_level"), "session" if sid else "proxy")
         try:
             if int(r.get("status")) >= 400:
                 continue
@@ -158,14 +170,15 @@ def cache_breaks(records: list[dict], since: datetime, end: datetime | None = No
             continue
         picked.append((r, dt, prev, tin, read, hit, write, prompt))
     rows = []
-    for r, dt, prev, tin, read, hit, write, prompt in picked[-CACHE_BREAK_MAX_ROWS:]:
+    for r, dt, prev, tin, read, hit, write, prompt in (picked if limit is None else picked[-limit:]):
         cls = ("new" if int(r.get("request_msgs") or 0) <= CACHE_BREAK_NEW_MSGS else "miss") if read == 0 else "partial"
         w1h = int(r.get("cache_write_1h") or 0)
-        gap = kind = changed = None
+        gap = kind = changed = src = None
         if prev is not None:
             gap = round((dt - prev[0]).total_seconds(), 1)
             ttl = CACHE_TTL_1H_S if w1h > 0 else CACHE_TTL_S
             kind = "expired" if gap > ttl else "changed"
+            src = prev[2]
             lvl = r.get("reasoning_level")
             changed = (lvl != prev[1]) if (lvl and prev[1]) else None
         provider, model = r.get("provider") or "unknown", r.get("model") or "unknown"
@@ -175,8 +188,76 @@ def cache_breaks(records: list[dict], since: datetime, end: datetime | None = No
             extra = round(((write * rate[3] + tin * rate[0]) - (write + tin) * rate[2]) / 1e6, 6)
         rows.append([r["ts"], r.get("app") or "unknown", provider, model, round((read + hit) / prompt, 4), write,
                      int(r.get("request_msgs") or 0), extra, cls, r.get("session_id") or None, gap, kind,
-                     w1h if "cache_write_1h" in r else None, r.get("reasoning_level"), changed])
-    return {"cols": list(CACHE_BREAK_COLS), "rows": rows, "total": len(picked)}
+                     w1h if "cache_write_1h" in r else None, r.get("reasoning_level"), changed,
+                     tin + write, src])
+    return rows, len(picked)
+
+
+CACHE_HIT_COLS = ("ts", "app", "provider", "model", "share", "resent", "nth")
+
+
+def cache_hits(records: list[dict], since: datetime, end: datetime | None = None,
+               keep: Callable | None = None) -> dict:
+    """Well-cached calls of ``[since, end)``: ``{cols, rows, total}``.
+
+    A hit is a successful call with prompt (in + read + write) > 0 whose cache share
+    (read + hit) / prompt is at least ``CACHE_BREAK_SHARE``. ``resent`` = in + write. ``nth`` = rank
+    (1, 2, ...) of the hit among the hits of its (provider, model) in time order, counted over all
+    hits passing *keep*, before the cap. The newest ``CACHE_HIT_MAX_ROWS`` rows are kept, ``total``
+    is exact. Pure: reads *records*.
+    """
+    rows: list[list] = []
+    nth: dict[tuple, int] = {}
+    for r in sorted((r for r in records if "ts" in r), key=_rec_dt):
+        dt = _rec_dt(r)
+        if dt < since or (end is not None and dt >= end):
+            continue
+        try:
+            if int(r.get("status")) >= 400:
+                continue
+        except (TypeError, ValueError):
+            pass
+        tin = int(r.get("tokens_in") or 0)
+        read = int(r.get("tokens_cache_read") or 0)
+        hit = int(r.get("tokens_cache_hit") or 0)
+        write = int(r.get("tokens_cache_write") or 0)
+        prompt = tin + read + write
+        if prompt <= 0 or (read + hit) / prompt < CACHE_BREAK_SHARE:
+            continue
+        if keep is not None and not keep(r):
+            continue
+        provider, model = r.get("provider") or "unknown", r.get("model") or "unknown"
+        n = nth[(provider, model)] = nth.get((provider, model), 0) + 1
+        rows.append([r["ts"], r.get("app") or "unknown", provider, model,
+                     round((read + hit) / prompt, 4), tin + write, n])
+    return {"cols": list(CACHE_HIT_COLS), "rows": rows[-CACHE_HIT_MAX_ROWS:], "total": len(rows)}
+
+
+CACHE_BREAK_MODEL_COLS = ("provider", "model", "cause", "breaks", "resent", "extra")
+
+
+def cache_break_models(records: list[dict], since: datetime, end: datetime | None = None,
+                       keep: Callable | None = None) -> dict:
+    """Partial and miss breaks of ``[since, end)`` (no row cap, ``new`` left out) summed per
+    (provider, model, cause): ``{cols, rows}``.
+
+    Same break rule as ``cache_breaks``. ``cause`` = its ``gap_kind`` (``expired``, ``changed``),
+    ``first`` when there is no previous call. ``resent`` = in + write, ``extra`` = extra cost
+    (a missing rate counts as 0). Rows sorted by provider, model, cause. Pure.
+    """
+    ix = {c: i for i, c in enumerate(CACHE_BREAK_COLS)}
+    rows, _total = _cache_break_rows(records, since, end, keep, None)
+    groups: dict[tuple, list] = {}
+    for row in rows:
+        if row[ix["class"]] == "new":
+            continue
+        key = (row[ix["provider"]], row[ix["model"]], row[ix["gap_kind"]] or "first")
+        g = groups.setdefault(key, [0, 0, 0.0])
+        g[0] += 1
+        g[1] += row[ix["resent"]]
+        g[2] += row[ix["extra_cost"]] or 0
+    return {"cols": list(CACHE_BREAK_MODEL_COLS),
+            "rows": [[*k, g[0], g[1], round(g[2], 6)] for k, g in sorted(groups.items())]}
 
 
 LIMITS_COLS = ("ts", "provider", "window", "used_pct", "resets_at")
@@ -1733,6 +1814,7 @@ SERIES_COLS: tuple[str, ...] = (
     "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_hit",
     "tokens_cache_write", "tokens_reasoning", "latency_sum_s", "latency_count",
     "reasoning_calls", "tokens_out_reporting", "stop_known", "stop_cut", "stop_refusal",
+    "break_calls", "break_resent", "break_extra",
 )
 
 
@@ -1816,6 +1898,30 @@ def _compute_rates(records: list[dict], bucket: str) -> dict:
     return _rates_from_facts(_facts(records), bucket)
 
 
+def _series_break(r: dict) -> tuple[int, float] | None:
+    """``(resent, extra_cost)`` when *r* is a ``partial`` or ``miss`` cache break (same rule as
+    ``cache_breaks``; ``new`` and unbroken calls give None). A missing rate counts as 0 extra."""
+    try:
+        if int(r.get("status")) >= 400:
+            return None
+    except (TypeError, ValueError):
+        pass
+    tin = int(r.get("tokens_in") or 0)
+    read = int(r.get("tokens_cache_read") or 0)
+    hit = int(r.get("tokens_cache_hit") or 0)
+    write = int(r.get("tokens_cache_write") or 0)
+    prompt = tin + read + write
+    if prompt <= 0 or (read + hit) / prompt >= CACHE_BREAK_SHARE:
+        return None
+    if read == 0 and int(r.get("request_msgs") or 0) <= CACHE_BREAK_NEW_MSGS:
+        return None
+    rate = rate_for(r.get("model") or "unknown", r.get("provider") or "unknown", r.get("ts"), prompt)
+    extra = 0.0
+    if rate is not None:
+        extra = round(((write * rate[3] + tin * rate[0]) - (write + tin) * rate[2]) / 1e6, 6)
+    return tin + write, extra
+
+
 def _series_from_facts(facts: list[tuple], bucket: str) -> dict:
     """``_compute_series`` over precomputed facts."""
     bucket_of = _bucket_fn(bucket)
@@ -1825,7 +1931,7 @@ def _series_from_facts(facts: list[tuple], bucket: str) -> dict:
         key = (bucket_of(dt), app, provider, name)
         e = acc.get(key)
         if e is None:
-            e = acc[key] = [0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0]
+            e = acc[key] = [0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0]
         e[0] += 1
         if err:
             e[1] += 1
@@ -1847,10 +1953,16 @@ def _series_from_facts(facts: list[tuple], bucket: str) -> dict:
                 e[14] += 1
             elif _r["stop_class"] == "refusal":
                 e[15] += 1
+        brk = _series_break(_r)
+        if brk is not None:
+            e[16] += 1
+            e[17] += brk[0]
+            e[18] += brk[1]
     rows = []
     for key in sorted(acc):
         e = acc[key]
         e[2] = round(e[2], 6)
+        e[18] = round(e[18], 6)
         e[9] = round(e[9], 4)
         rows.append([*key, *e])
     return {"cols": list(SERIES_COLS), "rows": rows}

@@ -569,6 +569,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         granularity: str | None = None,
         offset: int | None = None,
         custom: tuple[str, str] | None = None,
+        cache_hits: bool = False,
     ) -> None:
         self.ingest()
         # Canonicalize to a valid period name up front (mirrors the fallback
@@ -656,11 +657,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                  window[1] if window is not None else None, filt_providers, now)
         if limits is not None:
             response["periods"][period]["limits"], response["meta"]["limits_latest"] = limits
-        response["periods"][period]["cache_breaks"] = aggregator.cache_breaks(
-            all_recs, window[0] if window is not None else start, window[1] if window is not None else None,
-            keep=lambda r: ((filt_apps is None or (r.get("app") or "unknown") in filt_apps)
-                            and (filt_providers is None or (r.get("provider") or "unknown") in filt_providers)
-                            and (filt_models is None or _prefixed_name(r.get("provider") or "unknown", r.get("model") or "unknown") in filt_models)))
+        _cb_keep = (lambda r: ((filt_apps is None or (r.get("app") or "unknown") in filt_apps)
+                               and (filt_providers is None or (r.get("provider") or "unknown") in filt_providers)
+                               and (filt_models is None or _prefixed_name(r.get("provider") or "unknown", r.get("model") or "unknown") in filt_models)))
+        _cb_start = window[0] if window is not None else start
+        _cb_end = window[1] if window is not None else None
+        response["periods"][period]["cache_breaks"] = aggregator.cache_breaks(all_recs, _cb_start, _cb_end, keep=_cb_keep)
+        response["periods"][period]["cache_break_models"] = aggregator.cache_break_models(
+            all_recs, _cb_start, _cb_end, keep=_cb_keep)
+        if cache_hits:
+            response["periods"][period]["cache_hits"] = aggregator.cache_hits(
+                all_recs, _cb_start, _cb_end, keep=_cb_keep)
         alerts = limits_alerts(now)
         response["meta"]["limits_alerts"] = len(alerts)
         if alerts:
@@ -915,7 +922,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._send_json(400, {"error": "offset must be an integer >= 0"})
                     return
-            self._api_dashboard(period, _csv_set(fparams.get("apps")), _csv_set(fparams.get("providers")), _csv_set(fparams.get("models")), params.get("granularity", [None])[0], offset, custom)  # ?series= is accepted and ignored (one response shape)
+            self._api_dashboard(period, _csv_set(fparams.get("apps")), _csv_set(fparams.get("providers")), _csv_set(fparams.get("models")), params.get("granularity", [None])[0], offset, custom,
+                               params.get("cache_hits", [""])[0] == "1")  # ?series= is accepted and ignored (one response shape)
         elif path == "/api/prices":
             offset = None
             if "offset" in params and custom is None:
