@@ -140,6 +140,7 @@ monitok cli --period day
 - Settings: [config file and variables](docs/configuration.md) (ports, log folder, time zone, date format)
 - Terminal and server commands: [docs/cli.md](docs/cli.md)
 - Contributing: [architecture and tests](docs/development.md)
+- Reading the Cache page, card by card: [docs/cache-guide.md](docs/cache-guide.md)
 
 ## Screenshots
 
