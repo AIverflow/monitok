@@ -62,7 +62,7 @@ def test_unknown_value_warns():
 
 @pytest.mark.parametrize("fmt", ["eu", "us", "iso"])
 def test_value_injected_in_served_app_js(tmp_path, monkeypatch, fmt):
-    from monitok import aggregator, config, server
+    from monitok import config, server
 
     monkeypatch.setattr(config, "DATE_FORMAT", fmt)
     monkeypatch.setattr(server, "LOG_DIR", str(tmp_path))

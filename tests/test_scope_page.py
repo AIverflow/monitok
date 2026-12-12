@@ -265,7 +265,7 @@ def test_scope_watch_errors_displays_episodes_and_filters_health(dashboard_serve
         browser = p.chromium.launch(args=LAUNCH_ARGS)
         try:
             page = browser.new_page(viewport={"width": 1400, "height": 900})
-            page.goto(f"http://127.0.0.1:{port}/scope?period=day", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{port}/scope?period=h3", wait_until="networkidle")
             rows = page.locator("#watchErrors tbody tr")
             assert rows.count() == 2
             first = rows.nth(0).locator("td").all_inner_texts()
@@ -278,7 +278,7 @@ def test_scope_watch_errors_displays_episodes_and_filters_health(dashboard_serve
             rows.nth(1).click()
             page.wait_for_url("**/health?**")
             params = page.evaluate("Object.fromEntries(new URL(location.href).searchParams)")
-            assert params["period"] == "day" and params["apps"] == "beta" and params["providers"] == "Anthropic"
+            assert params["period"] == "h3" and params["apps"] == "beta" and params["providers"] == "Anthropic"
             assert params["models"] == "AN-deepseek-v4-flash"
         finally:
             browser.close()

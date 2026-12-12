@@ -130,7 +130,7 @@ def dashboard_server(tmp_path, monkeypatch):
     """
     import threading
 
-    from monitok import aggregator, server
+    from monitok import server
 
     started: list = []
 
@@ -157,8 +157,11 @@ def dashboard_server(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolated_db(tmp_path, monkeypatch):
     """Each test gets its own SQLite file; no connection leaks across tests."""
-    from monitok import db
+    from monitok import aggregator, db, server
     db.close()
+    server._wide_memo.clear()
+    server._breakdown_memo[:] = [None, {}]
+    aggregator._rate_memo[:] = [None, {}]
     monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "monitok.db"))
     yield
     db.close()

@@ -252,3 +252,13 @@ def test_edge_types_roundtrip(logs):
     assert c["reasoning_reported"] is False and d["reasoning_reported"] is True
     assert type(d["cost"]) is float and d["key_fp"] == "abc" and d["latency_s"] == 1.25
     assert all(type(r[k]) is int for r in got for k in ("tokens_in", "tokens_out", "tokens_reasoning"))
+
+
+def test_records_where_is_a_filtered_records_since(logs):
+    _write(logs / "2026-10-01.jsonl", [_line(f"2026-10-01T10:00:0{i}+00:00", app="z" if i % 2 else "t")
+                                       for i in range(6)])
+    store.ingest(str(logs))
+    from datetime import datetime
+    start = datetime(2026, 10, 1, 10, 0, 1)
+    want = [r for r in store.records_since(start) if r["app"] == "z"]
+    assert store.records_where(start, "app = ?", ("z",)) == want and len(want) == 3

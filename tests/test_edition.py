@@ -7,7 +7,7 @@ import urllib.request
 
 import pytest
 
-from monitok import aggregator, config, server
+from monitok import config, server
 from tests.conftest import DEV_PAGES, needs_dev_pages
 
 PUBLIC_OK = ["/", "/scope", "/money", "/health", "/pricing", "/v4/app.js", "/v4/app.css",

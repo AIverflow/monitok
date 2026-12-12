@@ -410,7 +410,7 @@ def test_limits_card_renders_with_reads(dashboard_server, line):
         assert weekly.locator(".limit-reset").count() == 0 and weekly.locator("path.limit-run").count() == 1
         assert "100 %" in card.locator("svg.limit-chart text").all_text_contents()
 
-    _browse(port, "/money?period=day", check)
+    _browse(port, "/money?period=h3", check)
 
 
 @pytest.mark.e2e

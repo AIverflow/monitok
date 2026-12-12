@@ -189,10 +189,51 @@ def _records_from(start: datetime) -> list[dict]:
     return recs
 
 
+#: Wide rolling reads (rate gaps: 30 days, limit alerts: 7 days) keep only a few rows; the SQL-filtered rows
+#: are memoised per reader: ``name -> (store.generation(), start, records)``. *start* is floored to the UTC
+#: hour so the memo serves every request of that hour; each reader then bisects to its exact bound, so the
+#: answer is the one an unfiltered read would give.
+_wide_memo: dict[str, tuple[int, datetime, list[dict]]] = {}
+
+
+def _wide_records(name: str, since: datetime, where: str, params: tuple = ()) -> list[dict]:
+    """Records with ``ts >= since`` matching the SQL *where* (``store.records_where``), memoised as above."""
+    gen = store.generation()
+    memo = _wide_memo.get(name)
+    if memo is None or memo[0] != gen or memo[1] > since or memo[1] < since - timedelta(hours=1):
+        start = since.replace(minute=0, second=0, microsecond=0)
+        memo = _wide_memo[name] = (gen, start, store.records_where(start, where, params))
+    recs = memo[2]
+    return recs[bisect.bisect_left(recs, since, key=aggregator._rec_dt):]
+
+
+#: ``cost_breakdown`` results of the rate-gap rows, by call arguments; valid for one price state
+#: ``(autopricing.cache_key(), overrides file signature)``: ``[state, {args: result}]``.
+_breakdown_memo: list = [None, {}]
+_BREAKDOWN_MEMO_MAX = 200_000
+
+
+def _memo_breakdown(*args):
+    memo = _breakdown_memo[1]
+    hit = memo.get(args)
+    if hit is None:
+        if len(memo) >= _BREAKDOWN_MEMO_MAX:
+            memo.clear()
+        hit = memo[args] = aggregator.cost_breakdown(*args)
+    return hit
+
+
 def rate_gap_status() -> dict:
-    """``pricing_status.rate_gaps``: rolling-window gaps between our rate and the reported cost."""
+    """``pricing_status.rate_gaps``: rolling-window gaps between our rate and the reported cost.
+    Our cost of each row is memoised while the price tables and the overrides stay the same, so a
+    request re-prices only the rows new since the last one."""
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=config.PRICE_GAP_DAYS)
-    rows = aggregator.rate_gaps(_records_from(since), since)
+    recs = _wide_records("rate_gaps", since, store.WHERE_ACTUAL_COST)
+    with pricing.overrides_snapshot():
+        state = (autopricing.cache_key(), pricing._ov_cache and pricing._ov_cache[0])
+        if _breakdown_memo[0] != state:
+            _breakdown_memo[:] = [state, {}]
+        rows = aggregator.rate_gaps(recs, since, _memo_breakdown)
     for row in rows:
         gap = row["gap_pct"]
         row["alert"] = (gap is not None and row["calls"] >= config.PRICE_GAP_MIN_CALLS
@@ -252,8 +293,12 @@ def limits_alerts(now: datetime) -> list[dict]:
     """Rows of the limit format monitor (all traffic, whatever the window and pills):
     ``kind`` "silent" (``aggregator.limit_gaps``) or "unparsed" (``_unparsed_limit_names``)."""
     recent = timedelta(days=config.LIMITS_ALERT_RECENT_DAYS)
-    gaps = aggregator.limit_gaps(_records_from(now - recent), now, recent,
-                                 timedelta(hours=config.LIMITS_ALERT_SILENT_HOURS))
+    silent = timedelta(hours=config.LIMITS_ALERT_SILENT_HOURS)
+    # limit_gaps reads limit reads over *recent* and chat calls over *silent* only: every other row is
+    # dropped in SQL (chat bound one hour wider, so the hourly memo still holds every chat call).
+    chats_from = store._as_epoch(now - silent - timedelta(hours=1))
+    recs = _wide_records("limits_alerts", now - recent, "limits IS NOT NULL OR ts_epoch >= ?", (chats_from,))
+    gaps = aggregator.limit_gaps(recs, now, recent, silent)
     return ([{"kind": "silent", **row} for row in gaps]
             + [{"kind": "unparsed", **row} for row in _unparsed_limit_names(LOG_DIR)])
 

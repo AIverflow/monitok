@@ -15,7 +15,7 @@ from __future__ import annotations
 import heapq
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from monitok.config import (
@@ -65,15 +65,17 @@ def _rec_dt(r: dict) -> datetime:
     return dt
 
 
-def rate_gaps(records: list[dict], since: datetime) -> list[dict]:
+def rate_gaps(records: list[dict], since: datetime, breakdown: Callable | None = None) -> list[dict]:
     """Per (provider, model): our token x rate cost vs the cost the provider reported.
 
     Only ``actual`` calls with ``ts >= since`` count; a reported cost of 0 is
     ignored. ``our_cost`` re-prices the same tokens with the current rate tables
     (the reported cost is not used). Cache numerator = ``tokens_cache_read +
     tokens_cache_hit``. A model with no rate gets ``our_cost`` / ``gap_pct`` None
-    and ``unpriced`` True. Pure: reads *records*, writes nothing.
+    and ``unpriced`` True. Pure: reads *records*, writes nothing. *breakdown*: same
+    signature and result as ``pricing.cost_breakdown`` (the server passes a memoised one).
     """
+    breakdown = breakdown or cost_breakdown
     groups: dict[tuple[str, str], list] = {}
     for r in records:
         if r.get("price_label") != "actual" or not r.get("model"):
@@ -83,7 +85,7 @@ def rate_gaps(records: list[dict], since: datetime) -> list[dict]:
             continue
         key = (r.get("provider") or "unknown", r["model"])
         g = groups.setdefault(key, [0, 0.0, 0.0, True])
-        parts, priced = cost_breakdown(
+        parts, priced = breakdown(
             r["model"], key[0], int(r.get("tokens_in") or 0), int(r.get("tokens_out") or 0),
             int(r.get("tokens_cache_read") or 0) + int(r.get("tokens_cache_hit") or 0),
             int(r.get("tokens_cache_write") or 0), r.get("ts"))
@@ -266,7 +268,30 @@ def _bucket_timestamp(ts_iso: "str | datetime", bucket: str) -> str:
     return dt.strftime(f"%Y-%m-%d %H:%M:{s:02d}")
 
 
+#: Labels already computed, per bucket name: ``{bucket: {dt: label}}``. A request buckets each call in
+#: several aggregates (series, daily, rates...) and the next request re-reads the same calls; the label
+#: is a pure function of (dt, bucket). A table is emptied past ``_BUCKET_MEMO_MAX`` entries.
+_bucket_memo: dict[str, dict] = {}
+_BUCKET_MEMO_MAX = 300_000
+
+
 def _bucket_fn(bucket: str):
+    """``_bucket_fn_raw(bucket)`` memoised per datetime (``_bucket_memo``)."""
+    raw = _bucket_fn_raw(bucket)
+    memo = _bucket_memo.setdefault(bucket, {})
+    get = memo.get
+
+    def label(dt: datetime) -> str:
+        v = get(dt)
+        if v is None:
+            if len(memo) >= _BUCKET_MEMO_MAX:
+                memo.clear()
+            v = memo[dt] = raw(dt)
+        return v
+    return label
+
+
+def _bucket_fn_raw(bucket: str):
     """Fast ``dt -> label`` equal to ``_bucket_timestamp(dt, bucket)`` for a naive datetime.
 
     ``strftime`` dominated the per-record cost of every bucketed aggregate; the common
@@ -1645,6 +1670,21 @@ RATES_COLS: tuple[str, ...] = (
 )
 
 
+#: ``rate_for`` results by call arguments, kept across requests (the same calls are re-read by each one):
+#: ``[price state, {args: rate}]``, emptied when the price state (price cache file, overrides file) moves.
+_rate_memo: list = [None, {}]
+_RATE_MEMO_MAX = 500_000
+
+
+def _rate_memo_for_state() -> dict:
+    from monitok import pricing
+    pricing.load_overrides()
+    state = (autopricing.cache_key(), pricing._ov_cache and pricing._ov_cache[0])
+    if _rate_memo[0] != state:
+        _rate_memo[:] = [state, {}]
+    return _rate_memo[1]
+
+
 def _rates_from_facts(facts: list[tuple], bucket: str) -> dict:
     """List rates in force per (bucket, provider, model): ``{"cols": [...RATES_COLS], "rows": [...]}``.
 
@@ -1664,13 +1704,18 @@ def _rates_from_facts(facts: list[tuple], bucket: str) -> dict:
     uses (``F_NAME``), so a consumer joins both tables on ts+provider+model.
     """
     bucket_of = _bucket_fn(bucket)
+    memo = _rate_memo_for_state()
     acc: dict[tuple[str, str, str], list] = {}
     for f in facts:
         dt = f[F_DT]
         if dt is None:
             continue
-        rate = rate_for(f[F_MODEL], f[F_PROV], f[F_REC].get("ts"),
-                        prompt_size(f[F_TIN], f[F_HIT] + f[F_READ], f[F_WRITE]))
+        args = (f[F_MODEL], f[F_PROV], f[F_REC].get("ts"), prompt_size(f[F_TIN], f[F_HIT] + f[F_READ], f[F_WRITE]))
+        rate = memo.get(args, memo)
+        if rate is memo:
+            if len(memo) >= _RATE_MEMO_MAX:
+                memo.clear()
+            rate = memo[args] = rate_for(*args)
         if rate is None:
             continue
         weight = f[F_TIN] + f[F_TOUT] + f[F_READ] + f[F_WRITE]

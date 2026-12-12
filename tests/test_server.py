@@ -328,7 +328,6 @@ def test_incremental_parse_picks_up_new_lines(server_ctx, tmp_path):
 
 def test_historical_files_seeded_at_startup(server_ctx, monkeypatch):
     """Every LOG_DIR/*.jsonl is indexed at startup."""
-    from monitok import server
     files = {
         "2026-08-01.jsonl": _capture_line("2026-08-01T10:00:00") + "\n",
         "2026-08-02.jsonl": _capture_line("2026-08-02T10:00:00") + "\n",

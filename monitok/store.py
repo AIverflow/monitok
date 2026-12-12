@@ -101,6 +101,20 @@ def _record(row: tuple) -> dict:
     return r
 
 
+def _records(cur: sqlite3.Cursor) -> list[dict]:
+    """``_record`` over a whole cursor, inlined (the month window reads ~10^5 rows)."""
+    out = []
+    append, loads, fields, n = out.append, json.loads, FIELDS, len(FIELDS)
+    for row in cur.fetchall():
+        r = dict(zip(fields, row))
+        r["reasoning_reported"] = bool(r["reasoning_reported"])
+        lim = row[n]
+        if lim is not None:
+            r["limits"] = loads(lim)
+        append(r)
+    return out
+
+
 _FP_BYTES = 4096
 
 
@@ -312,7 +326,19 @@ def records_since(start: datetime | float, end: datetime | float | None = None) 
     else:
         cur = conn.execute(f"{_SELECT} WHERE ts_epoch >= ? AND ts_epoch < ? ORDER BY ts_epoch, day, seq",
                            (_as_epoch(start), _as_epoch(end)))
-    return [_record(row) for row in cur]
+    return _records(cur)
+
+
+#: Row filters of ``records_where`` (SQL supersets of what their readers keep; the readers filter again).
+WHERE_ACTUAL_COST = "price_label = 'actual' AND cost > 0"
+
+
+def records_where(start: datetime | float, where: str, params: tuple = ()) -> list[dict]:
+    """``records_since(start)`` restricted to the rows matching the SQL *where* (same order, same dicts).
+    For the wide rolling reads (rate gaps, limit alerts) that need only a few rows of many days."""
+    cur = db.connect().execute(f"{_SELECT} WHERE ts_epoch >= ? AND ({where}) ORDER BY ts_epoch, day, seq",
+                               (_as_epoch(start), *params))
+    return _records(cur)
 
 
 def generation() -> int:
