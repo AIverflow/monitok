@@ -147,6 +147,14 @@ function seriesRows() {
   if (!SERIES_ROWS.has(s)) SERIES_ROWS.set(s, s.rows.map(row => { const r = {}; s.cols.forEach((c, i) => r[c] = row[i]); return r; }));
   return SERIES_ROWS.get(s);
 }
+// Tables like cache_breaks name a model by provider + bare model; series rows carry the prefixed name ("AN-claude-..."), the key of colours and labels.
+// prefixedModel(provider, model) finds that name in the series (prefix = text before the first "-"), else returns the bare model.
+const PREFIXED = new WeakMap();
+function prefixedModel(provider, model) {
+  const s = P && P.series; if (!s) return model;
+  if (!PREFIXED.has(s)) { const m = new Map(); for (const r of seriesRows()) m.set(r.provider + "|" + r.model.slice(r.model.indexOf("-") + 1), r.model); PREFIXED.set(s, m); }
+  return PREFIXED.get(s).get(provider + "|" + model) || model;
+}
 // Map key -> Map ts -> summed value. keyFn(row) picks the group, valueFn(row) the number to add; null key skips the row.
 function seriesBy(keyFn, valueFn) {
   const out = new Map();
@@ -444,6 +452,9 @@ function winParams() {
   q.set("period", S.period); if (CAL.includes(S.period)) q.set("offset", S.offset);
   return q;
 }
+// Extra request parameters a page adds to every dashboard request (the cache page asks for cache_hits=1): pageParam(name, value); null removes it.
+const PAGE_PARAMS = {};
+const pageParam = (k, v) => { if (v == null) delete PAGE_PARAMS[k]; else PAGE_PARAMS[k] = String(v); };
 const PERIOD_IDS = ["h1", "h3", "day", "week", "month"];
 // URL -> state (from/to win over period/offset)
 function restoreWindow(q) {

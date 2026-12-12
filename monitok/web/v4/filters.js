@@ -84,7 +84,8 @@ function effective() {
   return { apps, providers, models, visModels, none };
 }
 function query(filtered = true) {
-  const q = winParams(); if (!filtered) return q.toString();
+  const q = winParams(); for (const k in PAGE_PARAMS) q.set(k, PAGE_PARAMS[k]);
+  if (!filtered) return q.toString();
   const e = effective();
   if (e.apps) q.set("apps", e.apps.join(",")); if (e.providers) q.set("providers", e.providers.join(",")); if (e.models) q.set("models", e.models.join(","));
   return q.toString();
