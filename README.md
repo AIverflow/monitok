@@ -2,13 +2,13 @@
 
 # Monitok
 
-Monitok shows where your LLM spend goes and how your models behave. A local proxy (mitmproxy) captures the LLM API calls of your apps, and local web pages chart them. It runs on Linux with systemd, in Python's standard library, with no database.
+Monitok shows where your LLM spend goes and how your models behave. A local proxy (mitmproxy) captures the LLM API calls of your apps, and local web pages chart them. It runs on Linux with systemd, in Python's standard library, with a SQLite index of the logs (no database server).
 
 It keeps metadata only (time, model, token counts, latency, status), never prompts or responses. It has three parts:
 
 - **Capture:** a local mitmproxy logs every LLM API call. It keeps per-call metadata only (time, host, path, app, model, token counts, latency, status, a short fingerprint of the key), never prompts or responses.
 - **Pricing:** collected rates turn tokens into cost. Costs are estimates, not a bill ([why a cost can be wrong](docs/pricing.md#why-a-cost-can-be-wrong)).
-- **Dashboard:** local web pages with detailed charts of spend, usage and model health. The server keeps every call in RAM and re-reads all logs at start: about 400-500 MB for 6 months of heavy use (~670k calls), so plan RAM as history grows.
+- **Dashboard:** local web pages with detailed charts of spend, usage and model health. The server keeps the calls in a SQLite index (`monitok.db` in the data dir) and reads only the window of each page, so memory follows the window you open, not the whole history. The index is rebuilt from the logs when it is deleted or the parser changes.
 
 Everything stays on your machine, unless you turn on the [OpenTelemetry export](docs/capture-reference.md#opentelemetry-export). Monitok runs on Linux; contributions and ports to other systems are welcome.
 

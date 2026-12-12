@@ -28,10 +28,8 @@ def live(tmp_path, monkeypatch):
     logs = tmp_path / "logs"
     logs.mkdir()
     monkeypatch.setattr(server, "LOG_DIR", str(logs))
-    aggregator._records.clear()
     aggregator._prev_cache.clear()
     server.clear_response_cache()
-    server.DashboardHandler.cursors = {}
     server.DashboardHandler._ov_seen = {}
     httpd = server.create_server("127.0.0.1", 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -66,7 +64,6 @@ def live(tmp_path, monkeypatch):
     yield Ctx()
     httpd.shutdown()
     httpd.server_close()
-    aggregator._records.clear()
     aggregator._prev_cache.clear()
     server.clear_response_cache()
     pricing._ov_cache = None

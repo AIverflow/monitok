@@ -58,9 +58,8 @@ def test_unpriced_model():
 def test_alert_needs_min_calls(monkeypatch):
     monkeypatch.setattr(server.config, "PRICE_GAP_MIN_CALLS", 3)
     monkeypatch.setattr(server.config, "PRICE_GAP_ALERT_PCT", 10)
-    monkeypatch.setattr(server, "records_since", lambda s: [])
     recs = [_rec(cost=0.5)] * 2 + [_rec(model="b", cost=0.5)] * 3 + [_rec(model="nope")] * 3
-    monkeypatch.setattr(server, "records_since", lambda s: recs)
+    monkeypatch.setattr(server, "_records_from", lambda s: recs)
     for r in recs:
         r["ts"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
     out = {r["model"]: r for r in server.rate_gap_status()["rows"]}

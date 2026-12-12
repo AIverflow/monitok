@@ -17,7 +17,7 @@ Prints a Rich view: spend, requests, tokens, cache-hit rate, cost over time, mod
 | `--statusline` | One line of today's totals from the running dashboard, for a status line (Claude Code `statusLine`). Prints `monitok: offline` when the server does not answer. Never fails |
 | `--live DURATION` | Refresh every 30 s for `DURATION` (`1h`, `30m`, `90s`, `2d`). Ctrl+C exits |
 
-It reads the same logs as the dashboard: `~/.local/share/monitok/logs` or `MONITOK_LOG_DIR` ([configuration.md](configuration.md)).
+It reads the same logs as the dashboard: `~/.local/share/monitok/logs` or `MONITOK_LOG_DIR` ([configuration.md](configuration.md)). It catches the SQLite index up with them first, then reads the window from it.
 
 ## Server
 

@@ -62,6 +62,8 @@ The two local catalogs carry no direct Anthropic or OpenAI prices: those stay on
 
 The cache is refreshed at dashboard start (if missing or older than 1 h) and, at most every 6 h, when a new OpenRouter-style model id (containing `/`) appears. Only public price lists are downloaded; no usage data leaves your machine. `MONITOK_AUTOPRICING=0` turns network pricing off. `MONITOK_PRICING_FILE` moves the cache. Do not edit `mitm_pricing.json` by hand: the refresh rewrites it.
 
+After a refresh, calls of a model that had no price before get one at once: their stored cost is rewritten.
+
 ## Manual overrides
 
 Use `/pricing` when a rate is wrong, missing, or you have a special deal. It lists every provider and model of the period with calls, tokens, cost, rates and the rate's source (`direct`, `llm-pricing`, `models-pricing`, `catalog`, `static`, `manual`, `unknown`).

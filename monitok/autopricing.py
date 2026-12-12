@@ -110,6 +110,15 @@ def _load_cache() -> dict:
     return data
 
 
+def cache_key() -> tuple | None:
+    """Identity of the price cache file ((mtime_ns, size), None when missing): changes on each refresh."""
+    try:
+        st = os.stat(CACHE_FILE)
+    except OSError:
+        return None
+    return (CACHE_FILE, st.st_mtime_ns, st.st_size)
+
+
 def _last_update(key: str = "openrouter_pricing_last_update") -> datetime | None:
     s = _load_cache().get(key)
     if not s:

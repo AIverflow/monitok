@@ -116,6 +116,8 @@ DATA_DIR = _setting("MONITOK_DATA_DIR") or os.path.join(
     os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "monitok")
 PRICING_FILE = _setting("MONITOK_PRICING_FILE") or os.path.join(DATA_DIR, "mitm_pricing.json")
 PRICING_LOG_FILE = _setting("MONITOK_PRICING_LOG_FILE") or os.path.join(DATA_DIR, "pricing_refresh_log.jsonl")
+# SQLite request index (rebuildable from the JSONL logs, which stay the source of truth).
+DB_FILE = _setting("MONITOK_DB_FILE") or os.path.join(DATA_DIR, "monitok.db")
 PARSE_WORKERS = int(_setting("MONITOK_PARSE_WORKERS") or 0) or min(os.cpu_count() or 1, 8)
 # Sibling repos: local, offline pricing catalogs with their own collectors.
 LLM_PRICING_REPO_DIR = _setting("LLM_PRICING_REPO_DIR") or os.path.join(

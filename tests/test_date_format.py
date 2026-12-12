@@ -66,8 +66,6 @@ def test_value_injected_in_served_app_js(tmp_path, monkeypatch, fmt):
 
     monkeypatch.setattr(config, "DATE_FORMAT", fmt)
     monkeypatch.setattr(server, "LOG_DIR", str(tmp_path))
-    aggregator._records.clear()
-    server.DashboardHandler.cursors = {}
     httpd = server.create_server("127.0.0.1", 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -75,7 +73,6 @@ def test_value_injected_in_served_app_js(tmp_path, monkeypatch, fmt):
     finally:
         httpd.shutdown()
         httpd.server_close()
-        aggregator._records.clear()
     assert f"const DASHBOARD_DATE_FORMAT = {json.dumps(fmt)};" in body
     assert "__DASHBOARD_COLORS__" not in body
 

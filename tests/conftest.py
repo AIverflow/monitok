@@ -20,6 +20,7 @@ os.environ.setdefault("MONITOK_RESPONSE_CACHE_S", "0")  # the API response cache
 os.environ.setdefault("MONITOK_EDITION", "full")  # most tests exercise every page; test_edition.py covers public
 os.environ.setdefault("MONITOK_PRICE_OVERRIDES_FILE", str(Path(__file__).parent / "tmp_price_overrides.json"))
 os.environ.setdefault("MONITOK_PRICING_LOG_FILE", str(Path(__file__).parent.parent / "tmp" / "test_pricing_refresh_log.jsonl"))
+os.environ.setdefault("MONITOK_DB_FILE", str(Path(__file__).parent.parent / "tmp" / "test_monitok.db"))  # per-test file set by _isolated_db
 os.environ.setdefault("MONITOK_PRICING_FILE", str(Path(__file__).parent / "tmp_pricing.json"))
 
 # The mockup pages exist in the full tree only; tests that load one skip when it is absent.
@@ -99,6 +100,27 @@ def capture_line():
 
 
 @pytest.fixture()
+def load_records():
+    """Factory: insert partial parser-shaped records into the per-test tmp DB (``store.insert_records``).
+
+    Missing fields get neutral defaults; ``ts`` is required. Read back through the API or ``store.records_since``.
+    """
+    from monitok import store
+
+    defaults = {"model": "m", "provider": "test", "source": "mitm", "status": 200, "app": "test", "tokens_in": 0,
+                "tokens_out": 0, "tokens_cache_hit": 0, "tokens_reasoning": 0, "reasoning_reported": False,
+                "tokens_cache_read": 0, "tokens_cache_write": 0, "key_fp": None, "cost": 0.0,
+                "price_label": "estimated", "latency_s": 0.0, "request_msgs": 0, "session_id": ""}
+    for part in store.COST_PARTS:
+        defaults.setdefault(part, None)
+
+    def _load(records: list[dict]) -> None:
+        store.insert_records([{**defaults, **r} for r in records])
+
+    return _load
+
+
+@pytest.fixture()
 def dashboard_server(tmp_path, monkeypatch):
     """Factory: serve the real dashboard module in-process on an ephemeral port.
 
@@ -118,9 +140,6 @@ def dashboard_server(tmp_path, monkeypatch):
         for name, content in files.items():
             (log_dir / name).write_text(content)
         monkeypatch.setattr(server, "LOG_DIR", str(log_dir))
-        aggregator._records.clear()
-        server.DashboardHandler.cursors = {}
-        server.DashboardHandler.total_records = 0
         httpd = server.create_server(host="127.0.0.1", port=0)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         started.append(httpd)
@@ -133,6 +152,13 @@ def dashboard_server(tmp_path, monkeypatch):
         httpd.server_close()
     # The seeded server ingests into the module-level store: clear it so tests
     # that drive Aggregator() directly still start from an empty store.
-    aggregator._records.clear()
-    server.DashboardHandler.cursors = {}
-    server.DashboardHandler.total_records = 0
+
+
+@pytest.fixture(autouse=True)
+def _isolated_db(tmp_path, monkeypatch):
+    """Each test gets its own SQLite file; no connection leaks across tests."""
+    from monitok import db
+    db.close()
+    monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "monitok.db"))
+    yield
+    db.close()

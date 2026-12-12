@@ -420,7 +420,7 @@ def _normalize(aggregated: dict) -> tuple[dict, dict]:
 
     - ``agg.bucket(records)`` / ``compute_buckets(...)``: the bare
       {period_name: period_data} dict.
-    - ``aggregator.process(...)``: {'periods': {...}, 'meta': {...}}.
+    - the server's wrapped form: {'periods': {...}, 'meta': {...}}.
     """
     if isinstance(aggregated.get("periods"), dict):
         return aggregated["periods"], aggregated.get("meta", {})
@@ -466,8 +466,8 @@ def to_api_response(aggregated: dict, period: str = "day", granularity: str | No
 
     Args:
         aggregated: output of ``aggregator.Aggregator.bucket()`` /
-            ``compute_buckets()`` ({period: {...}}), or ``process()``
-            ({'periods': {...}}).
+            ``compute_buckets()`` ({period: {...}}), or the server's
+            ``{'periods': {...}, 'meta': {...}}``.
         period: requested period — its data is lifted to the top-level
             ``models`` / ``providers`` / ``kpi_sparklines`` /
             ``previous_period`` keys. Unknown periods fall back to "day".

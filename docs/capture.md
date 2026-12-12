@@ -59,7 +59,7 @@ sudo ./capture/install.sh   # re-run when no call is in flight: it restarts the 
 ./start.sh                  # restarts the dashboard, which runs the old code
 ```
 
-After a reboot the capture comes back on its own; the dashboard does not unless you ran `./start.sh enable`, otherwise start it with `./start.sh` (its log is `tmp/dashboard.log`). The first start re-reads every log day, so it takes longer as the logs grow.
+After a reboot the capture comes back on its own; the dashboard does not unless you ran `./start.sh enable`, otherwise start it with `./start.sh` (its log is `tmp/dashboard.log`). The first start indexes every log day into the SQLite index, so it takes longer as the logs grow; later starts read only the new lines.
 
 ## Verify the first call
 

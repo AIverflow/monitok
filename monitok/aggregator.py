@@ -6,14 +6,12 @@ Adapted from hermes-analytics aggregator.py
 for MITM unified records.
 
 All computations are pure functions of ``(records, now)`` — no I/O — so the
-aggregator is testable in isolation. The module-level ``_records`` store
-persists across incremental calls (server pattern): feed new batches via
-``Aggregator.bucket()`` or the module-level ``process()``.
+aggregator is testable in isolation. It holds no record store: the server reads
+each request's window from the SQLite index (``store.records_since``).
 """
 
 from __future__ import annotations
 
-import bisect
 import heapq
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -45,9 +43,6 @@ PERIOD_BUCKETS: dict[str, dict[str, Any]] = {
 # KPI sparkline length per period
 SPARKLINE_POINTS = 12
 
-# Module-level record store — persists across incremental calls (server pattern)
-_records: list[dict] = []
-_last_state: dict | None = None  # cache of last computed result
 
 
 def _parse_ts(ts_iso: str) -> datetime:
@@ -68,76 +63,6 @@ def _rec_dt(r: dict) -> datetime:
     if dt is None:
         dt = r["_dt"] = _parse_ts(r["ts"])
     return dt
-
-
-# -- timestamp index (bounded period-window lookups) -------------------------
-#
-# ``_records`` accumulates every parsed log record for all time (server
-# pattern: it's the module-level store, never trimmed). Log lines are
-# chronological per file, and files are ingested in sorted-filename (= date)
-# order, so records arrive at `_records` already very close to
-# timestamp-sorted — but not guaranteed (clock skew, out-of-order test
-# seeding, retries). `_index_ts`/`_index_records` maintain a true
-# sorted-by-timestamp parallel view, kept in sync incrementally by
-# `_sync_index()` rather than re-sorted on every request, so
-# `records_since(start)` can bisect straight to the answer in O(log n + k)
-# instead of scanning every record in `_records` (O(n)) on every API poll.
-_index_ts: list[datetime] = []
-_index_records: list[dict] = []
-_index_len: int = 0  # count of _records already folded into the index
-_index_tail: object = None  # identity of _records[_index_len - 1] as of last sync
-
-
-def _sync_index() -> None:
-    """Incrementally extend the sorted index to cover new `_records` entries.
-
-    New records normally have ts >= the index tail (chronological ingest),
-    so the common case is an O(1) append. An out-of-order record (rare) is
-    placed via `bisect.insort`-equivalent (O(log n) find + O(n) shift) so the
-    index stays truly sorted without a full re-sort.
-
-    Staleness is detected by *identity*, not just length: a bare length
-    counter is safe for the real server (append-only, single growing list),
-    but breaks under `aggregator._records.clear()` (used by tests) — if the
-    post-clear record count happens to reach or exceed the old watermark
-    again, a length-only check would wrongly think nothing new needs
-    indexing and silently serve stale (no-longer-in-`_records`) entries. So
-    the watermark also pins the *object* at the last-indexed position; any
-    mismatch (shrink, clear+repopulate, wholesale replacement) forces a full
-    rebuild — cheap, since it only happens on a reset.
-    """
-    global _index_len, _index_tail
-    n = len(_records)
-    stale = n < _index_len or (
-        _index_len > 0 and _records[_index_len - 1] is not _index_tail
-    )
-    if stale:
-        _index_ts.clear()
-        _index_records.clear()
-        _index_len = 0
-        n = len(_records)
-    for r in _records[_index_len:]:
-        ts = _rec_dt(r)
-        if not _index_ts or ts >= _index_ts[-1]:
-            _index_ts.append(ts)
-            _index_records.append(r)
-        else:
-            pos = bisect.bisect_right(_index_ts, ts)
-            _index_ts.insert(pos, ts)
-            _index_records.insert(pos, r)
-    _index_len = n
-    _index_tail = _records[-1] if _records else None
-
-
-def records_since(start: datetime) -> list[dict]:
-    """Records with ``ts >= start``, via bisect on the maintained index.
-
-    O(log n + k) where k is the number of matching records — proportional to
-    the requested period's window, not to the size of `_records` overall.
-    """
-    _sync_index()
-    pos = bisect.bisect_left(_index_ts, start)
-    return _index_records[pos:]
 
 
 def rate_gaps(records: list[dict], since: datetime) -> list[dict]:
@@ -1577,7 +1502,7 @@ def _compute_previous_period(records: list[dict], period_name: str, now: datetim
     calendar periods. Rolling windows retain their existing equal-length
     comparison.
 
-    With a *cache_key* (filters + ``len(_records)`` from the server) the result
+    With a *cache_key* (filters + the store generation from the server) the result
     is memoised per request-invariant key. Rolling: ``now`` is ceiled to
     min(60s, period/120) so the key is stable across polls, which shifts the
     baseline window by at most that much. Calendar: both comparison bounds
@@ -1973,18 +1898,13 @@ def compute_buckets(records: list[dict], now: datetime | None = None, granularit
 class Aggregator:
     """Incremental aggregator over MITM unified records.
 
-    Constructed with no arguments, records accumulate in the module-level
-    store (the server pattern — feed new batches via ``bucket()`` and the
-    whole result is recomputed each time, so idle timelines extend to now).
-    Constructed with explicit records, the instance keeps its own copy for
-    isolated, testable use.
+    The instance keeps its own copy of the records (empty when none are given):
+    feed new batches via ``bucket()`` and the whole result is recomputed each
+    time, so idle timelines extend to now.
     """
 
     def __init__(self, records: list[dict] | None = None) -> None:
-        if records is None:
-            self._store = _records
-        else:
-            self._store = list(records)
+        self._store = list(records or [])
 
     def bucket(self, records: list[dict] | None = None) -> dict:
         """Add records (optional) and compute all periods.
@@ -1994,17 +1914,3 @@ class Aggregator:
         if records:
             self._store.extend(records)
         return compute_buckets(self._store)
-
-
-def process(new_records: list[dict]) -> dict:
-    """Module-level incremental entry point (hermes-analytics pattern).
-
-    Extends the global record store and returns {"periods": {...}, "meta": {...}}.
-    The meta carries the true ingest counter (all records ever ingested) so the
-    presenter's total_records reflects history, not just the widest period
-    window (records older than 30 days still count).
-    """
-    global _records, _last_state
-    _records.extend(new_records)
-    _last_state = compute_buckets(_records)
-    return {"periods": _last_state, "meta": {"total_records": len(_records)}}

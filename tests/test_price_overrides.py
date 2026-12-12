@@ -124,16 +124,13 @@ def live(tmp_path, ov, monkeypatch):
     (logs / f"{now:%Y-%m-%d}.jsonl").write_text(
         "\n".join(_line((now + timedelta(seconds=i)).isoformat()) for i in range(3)) + "\n")
     monkeypatch.setattr(server, "LOG_DIR", str(logs))
-    aggregator._records.clear()
     aggregator._prev_cache.clear()
-    server.DashboardHandler.cursors = {}
     server.DashboardHandler._ov_seen = {}  # class-level snapshot leaks between tests of one worker
     httpd = server.create_server("127.0.0.1", 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{httpd.server_address[1]}"
     httpd.shutdown()
     httpd.server_close()
-    aggregator._records.clear()
 
 
 def _req(url, method="GET", body=None):
@@ -147,7 +144,7 @@ def _req(url, method="GET", body=None):
 
 
 def _total(url):
-    return sum(r["cost"] for r in aggregator._records)
+    return sum(r["cost"] for r in server._records_from(datetime(2000, 1, 1)))
 
 
 def test_api_roundtrip_reprices_memory_and_caches(live, ov):

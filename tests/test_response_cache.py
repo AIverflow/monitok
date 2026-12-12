@@ -37,9 +37,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_clock", clock)
     monkeypatch.setattr(server, "RESPONSE_CACHE_TTL", 10.0)
     server.clear_response_cache()
-    aggregator._records.clear()
     aggregator._prev_cache.clear()
-    server.DashboardHandler.cursors = {}
     server.DashboardHandler._ov_seen = {}
     computed = []
     real = server._compute_period
@@ -79,7 +77,6 @@ def live(tmp_path, monkeypatch):
     httpd.shutdown()
     httpd.server_close()
     server.clear_response_cache()
-    aggregator._records.clear()
     pricing._ov_cache = None
 
 

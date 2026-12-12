@@ -11,14 +11,14 @@ Pattern copied from hermes-analytics server.py: stdlib ``http.server``
 this machine), a quiet ``log_message``, class-level
 cursor state for incremental parsing, and graceful SIGINT/SIGTERM shutdown.
 
-Log ingestion: all ``LOG_DIR/*.jsonl`` and ``*.jsonl.gz`` files are parsed at startup (each
-from cursor 0); afterwards the plain day files are polled incrementally from their stored
-byte cursor: the last one read finishes (it may still be written), then any newer day up to
-today is read from the start.
+Log ingestion: the ``LOG_DIR`` day files are indexed into SQLite (``store.ingest``, its own per-day
+cursors) at boot and again at the start of every ``/api/*`` GET; each request then reads its window
+from the index (``_records_from`` -> ``store.records_since``). No record is kept in memory between requests.
 """
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -28,17 +28,17 @@ import signal
 import sys
 import threading
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from monitok import __version__, config
 from monitok.aggregator import (
-    _records, _prefixed_name, _compute_period, PERIOD_BUCKETS,
-    records_since, calendar_window, custom_window,
+    _prefixed_name, _compute_period, PERIOD_BUCKETS,
+    calendar_window, custom_window,
 )
-from monitok import aggregator, autopricing, logfiles, pricing
-from monitok.parser_mitm import parse, parse_many, reprice
+from monitok import aggregator, autopricing, logfiles, pricing, store
 from monitok.presenter import resample_limit_points, to_api_response
 
 #: Resolved at import time; env vars let tests isolate from the real store.
@@ -99,50 +99,6 @@ _CONTENT_TYPES = {
 }
 
 
-def _utc_today() -> date:
-    """UTC date of the current day: the name of the capture log being written.
-
-    Read through one function so tests can move the clock across midnight
-    instead of waiting for it.
-    """
-    return datetime.now(timezone.utc).date()
-
-
-def today_log_path() -> str:
-    """Path of today's capture log: ``LOG_DIR/<YYYY-MM-DD>.jsonl``."""
-    return os.path.join(LOG_DIR, _utc_today().isoformat() + ".jsonl")
-
-
-def _incremental_files(cursors: dict[str, int], today: date) -> list[tuple[str, int]]:
-    """``(path, cursor)`` pairs to read on an incremental poll, oldest day first.
-
-    The newest file already read resumes from its cursor (a server that ran across
-    UTC midnight still has that cursor on yesterday's file), then every newer plain
-    day file up to *today* is read from 0. A day without a file is normal and skipped;
-    a day already compressed is never written again, so ``.jsonl.gz`` is ignored here.
-    """
-    plain = sorted((p for p in cursors if p.endswith(".jsonl")), key=lambda p: (os.path.basename(p), p))
-    todo: list[tuple[str, int]] = []
-    if plain:
-        last = plain[-1]
-        todo.append((last, cursors[last]))
-        try:
-            day = date.fromisoformat(os.path.basename(last)[: -len(".jsonl")]) + timedelta(days=1)
-        except ValueError:  # a log not named after a day: only today can be newer
-            day = today
-    else:
-        day = today
-    while day <= today:
-        path = os.path.join(LOG_DIR, day.isoformat() + ".jsonl")
-        cursor = cursors.get(path)
-        if cursor is not None:
-            todo.append((path, cursor))
-        elif os.path.exists(path):
-            todo.append((path, 0))
-        day += timedelta(days=1)
-    return todo
-
-
 def _csv_set(values: list[str] | None) -> set[str] | None:
     """Parse a repeated/comma-separated query param into a set.
 
@@ -186,10 +142,57 @@ def _colors_js() -> str:
     )
 
 
+#: Widest window read so far by the request being served: ``(store generation, start, records)``. A later
+#: read of the same request that starts no earlier (rate gaps: 30 days, limit alerts: 7 days) is cut from
+#: it instead of read again. Dropped at the end of every request (``_end_request``): no record outlives it.
+_window_memo: tuple | None = None
+
+
+def _malloc_trim() -> Callable[[], object] | None:
+    """glibc ``malloc_trim(0)``, None elsewhere (no glibc, or ctypes unusable)."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+        trim = libc.malloc_trim
+    except (OSError, AttributeError, ImportError):
+        return None
+    return lambda: trim(0)
+
+
+#: A request that read a window frees its records at the end, but glibc keeps the freed heap (each
+#: request runs in its own thread, so its own malloc arena): without a trim the process stays at the
+#: peak of the biggest window ever served. One trim costs a few ms.
+_TRIM = _malloc_trim()
+
+
+def _end_request() -> None:
+    global _window_memo
+    read = _window_memo is not None
+    _window_memo = None
+    if read and _TRIM is not None:
+        _TRIM()
+
+
+def _records_from(start: datetime) -> list[dict]:
+    """Records with ``ts >= start`` (naive UTC), ordered by (ts_epoch, day, seq): the one entry point
+    for every window read, from the SQLite index (``store.records_since``)."""
+    global _window_memo
+    gen = store.generation()
+    memo = _window_memo
+    if memo is not None and memo[0] == gen and memo[1] <= start:
+        recs = memo[2]
+        return recs[bisect.bisect_left(recs, start, key=aggregator._rec_dt):]
+    recs = store.records_since(start)
+    _window_memo = (gen, start, recs)
+    return recs
+
+
 def rate_gap_status() -> dict:
     """``pricing_status.rate_gaps``: rolling-window gaps between our rate and the reported cost."""
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=config.PRICE_GAP_DAYS)
-    rows = aggregator.rate_gaps(records_since(since), since)
+    rows = aggregator.rate_gaps(_records_from(since), since)
     for row in rows:
         gap = row["gap_pct"]
         row["alert"] = (gap is not None and row["calls"] >= config.PRICE_GAP_MIN_CALLS
@@ -199,8 +202,8 @@ def rate_gap_status() -> dict:
 
 
 # One lock around the whole handling of every /api/* request (ingest, overrides sync,
-# response cache, compute): module state (aggregator._records, caches, cursors) needs
-# no finer lock. HTML pages and static files do not take it, so they never wait for a slow answer.
+# response cache, compute): module state (the shared SQLite connection, caches, _window_memo)
+# needs no finer lock. HTML pages and static files do not take it, so they never wait for a slow answer.
 _STATE_LOCK = threading.Lock()
 
 _SKIPPED_FILE_RE = re.compile(r"skipped-(\d{4}-\d{2}-\d{2})\.json")
@@ -249,7 +252,7 @@ def limits_alerts(now: datetime) -> list[dict]:
     """Rows of the limit format monitor (all traffic, whatever the window and pills):
     ``kind`` "silent" (``aggregator.limit_gaps``) or "unparsed" (``_unparsed_limit_names``)."""
     recent = timedelta(days=config.LIMITS_ALERT_RECENT_DAYS)
-    gaps = aggregator.limit_gaps(records_since(now - recent), now, recent,
+    gaps = aggregator.limit_gaps(_records_from(now - recent), now, recent,
                                  timedelta(hours=config.LIMITS_ALERT_SILENT_HOURS))
     return ([{"kind": "silent", **row} for row in gaps]
             + [{"kind": "unparsed", **row} for row in _unparsed_limit_names(LOG_DIR)])
@@ -305,77 +308,55 @@ def _last_call_ts(recs: list[dict], start: datetime, end: datetime | None) -> st
 class DashboardHandler(BaseHTTPRequestHandler):
     """HTTP handler for the Monitok dashboard."""
 
-    #: Per-file byte cursors — class-level so they persist across requests
-    #: (same pattern as analytics server.py).
-    cursors: dict[str, int] = {}
-
-    #: Total unified records ingested so far (for meta.total_records).
-    total_records: int = 0
-
     #: Response-cache key of the request being served (set by do_GET for the two cached
     #: endpoints; ``_send_json`` stores a 200 body under it), else None.
     _cache_key: str | None = None
 
     # -- ingestion --------------------------------------------------------
 
-    @classmethod
-    def ingest_all(cls) -> list[dict]:
-        """Parse every historical log file from cursor 0 (startup seeding).
-
-        A new day's file is not in ``cursors`` yet, so its first incremental
-        poll naturally starts at cursor 0 too.
-        """
-        records: list[dict] = []
-        paths = logfiles.list_logs(LOG_DIR)
-        for path, (recs, cursor) in zip(paths, parse_many(paths)):
-            records.extend(recs)
-            cls.cursors[path] = cursor
-        return records
-
-    @classmethod
-    def ingest_incremental(cls) -> list[dict]:
-        """Parse the lines appended since the last poll, across UTC day changes.
-
-        A server running past UTC midnight still holds its cursor on yesterday's
-        file: the lines the capture appended there after the last poll, and every
-        whole day with no request of its own, would only come back at the next
-        restart. So the last file already read resumes from its cursor, then each
-        newer plain day file up to today is read from 0 (``_incremental_files``).
-        A missing day file is normal; a second poll without new lines adds nothing.
-        """
-        records: list[dict] = []
-        for path, cursor in _incremental_files(cls.cursors, _utc_today()):
-            recs, new_cursor = parse(path, cursor)
-            cls.cursors[path] = new_cursor
-            records.extend(recs)
-        return records
+    @staticmethod
+    def ingest() -> int:
+        """Catch the SQLite index up with ``LOG_DIR`` (new lines, new days, rewritten days), then price
+        the ``unpriced`` rows a refreshed price table now knows (a new model may trigger a refresh)."""
+        added = store.ingest(LOG_DIR)
+        DashboardHandler.sync_prices()
+        return added
 
     # -- manual price overrides -------------------------------------
 
-    #: Override entries the in-memory records were last priced with.
-    _ov_seen: dict = {}
+    @staticmethod
+    def sync_overrides() -> int:
+        """Pick up an overrides change (API write or hand edit; ``load_overrides`` re-reads on mtime
+        change, so no restart is needed) and rewrite the stored costs of the changed (provider, model)
+        pairs (``store.apply_overrides``, never an ``actual`` row). Clears the previous-period memo and
+        the response cache. Returns the number of rows whose cost or label changed.
+        """
+        with pricing.overrides_snapshot():
+            changed, n = store.apply_overrides(pricing.load_overrides())
+        if not changed:
+            return 0
+        aggregator._prev_cache.clear()  # keyed by store.generation() too; cleared for memory
+        clear_response_cache()  # /api/prices shows the override itself
+        return n
+
+    #: Price cache identity (``autopricing.cache_key``) last handled by ``sync_prices``; None = not yet.
+    _prices_seen: object = None
 
     @classmethod
-    def sync_overrides(cls) -> int:
-        """Re-price in-memory records after the overrides file changed (API write or hand
-        edit; ``load_overrides`` re-reads on mtime change, so no restart is needed).
-
-        Costs are computed at parse time and the aggregator memoises derived values,
-        so: diff the entries against the snapshot, re-price only the records of the
-        changed (provider, model) pairs in place (``_records`` and the sorted index share
-        the same dict objects), and clear the previous-period memo. Returns #records changed.
-        """
-        cur = pricing.load_overrides()
-        if cur == cls._ov_seen:
+    def sync_prices(cls) -> int:
+        """After a price table refresh (boot, or ``note_model`` during an ingest), give a cost to the
+        ``unpriced`` rows of models that now have a price (``store.reprice_unpriced``). Runs once per
+        price cache version (the first call of a process always runs: the static tables may have changed
+        with the code). Returns the number of rows changed."""
+        key = autopricing.cache_key()
+        if key == cls._prices_seen:
             return 0
-        pairs = {k for k in set(cur) | set(cls._ov_seen) if cur.get(k) != cls._ov_seen.get(k)}
-        cls._ov_seen = dict(cur)
-        n = 0
-        for r in _records:
-            if (pricing.provider_key(r.get("provider") or ""), r.get("model")) in pairs and reprice(r):
-                n += 1
-        aggregator._prev_cache.clear()
-        clear_response_cache()  # also when n == 0: /api/prices shows the override itself
+        with pricing.overrides_snapshot():
+            n = store.reprice_unpriced()
+        cls._prices_seen = key
+        if n:
+            aggregator._prev_cache.clear()
+            clear_response_cache()
         return n
 
     # -- same-origin policy ------------------------------------------------
@@ -543,10 +524,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         offset: int | None = None,
         custom: tuple[str, str] | None = None,
     ) -> None:
-        new_records = self.ingest_incremental()
-        if new_records:
-            _records.extend(new_records)
-        DashboardHandler.total_records += len(new_records)
+        self.ingest()
         # Canonicalize to a valid period name up front (mirrors the fallback
         # presenter.to_api_response applies internally for an unknown/missing
         # period) — needed now that we compute only the ONE requested period
@@ -579,13 +557,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             start = now - timedelta(days=p["days"])
         else:
             start = now - timedelta(hours=p["hours"])
-        # Bounded period-window lookup: bisects the maintained sorted-ts
-        # index instead of scanning every record ever ingested.
+        # Bounded period-window lookup: an indexed range read in SQL.
         # Widened to `prev_start` (not `start`) because _compute_period's
         # _compute_previous_period needs the equal-length window immediately
         # BEFORE `start` too (the "vs previous period" comparison) — passing
         # only records >= start would silently zero out every
-        # previous_period field. One bisect still bounds the cost to ~2x the
+        # previous_period field. The read is still bounded to ~2x the
         # requested period's record count, not all-time history.
         period_len = now - start
         prev_start = start - period_len
@@ -595,7 +572,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             calendar_window(period, offset, now) if offset is not None else None)
         if window is not None:
             prev_start = window[2]
-        period_recs = all_recs = records_since(prev_start)
+        period_recs = all_recs = _records_from(prev_start)
         if filt_apps is not None:
             period_recs = [r for r in period_recs if (r.get("app") or "unknown") in filt_apps]
         if filt_providers is not None:
@@ -612,8 +589,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         aggregated = {
             "periods": {period: _compute_period(
                 period_recs, period, now, granularity, window,
-                prev_cache_key=(len(_records), id(_records[-1]) if _records else 0, _fkey(filt_apps), _fkey(filt_providers), _fkey(filt_models)))},
-            "meta": {"total_records": len(_records), "granularity": granularity},
+                prev_cache_key=(store.generation(), _fkey(filt_apps), _fkey(filt_providers), _fkey(filt_models)))},
+            "meta": {"total_records": store.count(), "granularity": granularity},
         }
         if window is not None:
             aggregated["meta"].update({
@@ -689,10 +666,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _api_prices(self, period: str, offset: int | None, custom: tuple[str, str] | None = None) -> None:
         """Per (provider, model) pricing table for the selected window."""
-        new_records = self.ingest_incremental()
-        if new_records:
-            _records.extend(new_records)
-        DashboardHandler.total_records += len(new_records)
+        self.ingest()
         period = period if period in PERIOD_BUCKETS else "week"
         p = PERIOD_BUCKETS[period]
         now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -708,7 +682,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
         if window is not None:
             start, end = window[0], window[1]
-        recs = [r for r in records_since(start) if end is None or aggregator._rec_dt(r) < end]
+        recs = [r for r in _records_from(start) if end is None or aggregator._rec_dt(r) < end]
         groups: dict[tuple[str, str], dict] = {}
         for r in recs:
             model = r.get("model")
@@ -835,7 +809,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = posixpath.normpath("/" + urlparse(self.path).path.lstrip("/"))
         if path.startswith("/api/"):
             with _STATE_LOCK:
-                self._do_get()
+                try:
+                    self._do_get()
+                finally:
+                    _end_request()
         else:
             self._do_get()
 
@@ -968,11 +945,10 @@ class _Server(ThreadingHTTPServer):
 
 
 def create_server(host: str = HOST, port: int = PORT) -> ThreadingHTTPServer:
-    """Create (but don't run) the HTTPServer, seeding historical logs.
+    """Create (but don't run) the HTTPServer, catching the SQLite index up first.
 
-    Compresses old days (``logfiles.housekeeping``), then parses every ``LOG_DIR`` log (plain or .gz) from cursor 0 into the aggregator store
-    and records per-file cursors so the current day's file is only polled
-    incrementally afterwards. Kicks a stale autopricing cache refresh at boot
+    Compresses old days (``logfiles.housekeeping``), then indexes the ``LOG_DIR`` logs (plain or .gz)
+    not indexed yet (``store.ingest``: only new lines and new or rewritten days are parsed). Kicks a stale autopricing cache refresh at boot
     (never raises; no-op when MONITOK_AUTOPRICING=0).
     """
     try:
@@ -981,16 +957,12 @@ def create_server(host: str = HOST, port: int = PORT) -> ThreadingHTTPServer:
         autopricing.refresh_pricing_if_stale()
     except Exception:  # noqa: BLE001 — boot must never fail on pricing
         pass
-    DashboardHandler._ov_seen = dict(pricing.load_overrides())
     logfiles.housekeeping(LOG_DIR, *logfiles.settings_from_env())
-    seed = DashboardHandler.ingest_all()
-    if seed:
-        # Only extend the store and build the sorted index now: process() would also
-        # aggregate all five periods at boot, a result nothing reads (every request
-        # computes its own period). The index build is paid here, not by the first request.
-        _records.extend(seed)
-        aggregator._sync_index()
-    DashboardHandler.total_records = len(seed)
+    # Ingest first (a parser version change empties the index and its ``overrides_seen``), then rewrite
+    # the rows of pairs whose override changed while the server was down. New rows are already priced
+    # with the current overrides, so they are left as they are. Nothing is aggregated at boot.
+    DashboardHandler.ingest()
+    DashboardHandler.sync_overrides()
     return _Server((host, port), DashboardHandler)
 
 

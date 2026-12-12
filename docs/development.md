@@ -3,16 +3,17 @@
 ## Pipeline
 
 ```
-capture/monitok_capture.py -> <day>.jsonl -> parser_mitm -> aggregator -> presenter -> server (HTTP) / CLI
+capture/monitok_capture.py -> <day>.jsonl -> parser_mitm -> store (SQLite index) -> aggregator -> presenter -> server (HTTP) / CLI
 ```
 
-- `monitok/parser_mitm.py`: reads the JSONL incrementally (byte cursor) and prices each record.
+- `monitok/parser_mitm.py`: reads the JSONL from a byte offset and prices each record.
+- `monitok/db.py`, `monitok/store.py`: the SQLite index (one row per call). `store.ingest` catches it up with the logs; each request reads its window from it.
 - `aggregator.py`: buckets records into the five periods (`month`, `week`, `day`, `h3`, `h1`), totals, sparklines.
 - `presenter.py`: shapes API and CLI output, resamples to `config.MAX_POINTS`.
 - `server.py`: stdlib `http.server`, JSON API under `/api/`, pages from `web/v4/`.
 - `pricing.py`, `autopricing.py`, `pricing_sources.py`: rates; see [pricing.md](pricing.md).
 
-State is in memory only: every start re-parses all logs. After a backend change: `./start.sh restart`. `AGENTS.md` has the full file map, conventions and pitfalls.
+State lives in the index (`monitok.db`, see [configuration.md](configuration.md)); nothing else is kept between requests. The index is rebuilt when the parser version changes, when it is deleted, or by `python3 -m monitok reindex`. After a backend change: `./start.sh restart`. `AGENTS.md` has the full file map, conventions and pitfalls.
 
 ## Tests
 

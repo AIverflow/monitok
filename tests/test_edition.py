@@ -29,14 +29,11 @@ def base(tmp_path, monkeypatch):
     logs = tmp_path / "logs"
     logs.mkdir()
     monkeypatch.setattr(server, "LOG_DIR", str(logs))
-    aggregator._records.clear()
-    server.DashboardHandler.cursors = {}
     httpd = server.create_server("127.0.0.1", 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{httpd.server_address[1]}"
     httpd.shutdown()
     httpd.server_close()
-    aggregator._records.clear()
 
 
 def _status(url: str) -> int:

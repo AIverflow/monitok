@@ -1,0 +1,109 @@
+"""SQLite request index: one row per request, rebuildable from the JSONL logs.
+
+The JSONL logs stay the source of truth; this file is an index that can be deleted and rebuilt. Price history and
+overrides stay in JSON. Stdlib only; imports nothing from aggregator, server, presenter or parser.
+
+Thread rule: one shared connection (``check_same_thread=False``), used only while holding ``server._STATE_LOCK``,
+which already serialises every ``/api/*`` request. Never use it from another thread without that lock.
+
+Fork rule: nothing is opened at import; ``connect()`` is lazy. No connection may be opened before
+``parser_mitm.parse_many`` forks its workers (a forked SQLite handle is unsafe); call ``close()`` first if unsure.
+
+Order rule: float sums depend on order, so rows must be read back ordered by (ts_epoch, day, seq), never rowid
+(``seq`` = position of the record among its day's records, not a physical line number).
+
+Migrations: ``_MIGRATIONS[n]`` upgrades schema n-1 to n; ``connect()`` applies the missing ones, each in a
+transaction that also bumps ``schema_version``, so replaying is a no-op. ``meta.parser_version`` is owned by
+``store.py`` (the constant lives in ``parser_mitm``, which this module must not import).
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from typing import Callable
+
+from monitok import config
+
+DB_FILE = config.DB_FILE
+
+_conn: sqlite3.Connection | None = None
+
+
+def _v1(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+
+
+def _v2(conn: sqlite3.Connection) -> None:
+    """Request index (see ``store.py``): one row per parsed record, plus one cursor row per log day.
+
+    Columns mirror the parser record. Cost columns carry no declared type, so an int stays an int and a float a
+    float (a REAL or NUMERIC column would convert). ``limits`` / ``extra`` are JSON text, NULL when absent.
+    """
+    conn.execute("""CREATE TABLE records (
+        day TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, ts_epoch REAL NOT NULL,
+        model TEXT NOT NULL, provider TEXT NOT NULL, source TEXT NOT NULL, status INTEGER NOT NULL, app TEXT NOT NULL,
+        tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, tokens_cache_hit INTEGER NOT NULL,
+        tokens_reasoning INTEGER NOT NULL, reasoning_reported INTEGER NOT NULL, tokens_cache_read INTEGER NOT NULL,
+        tokens_cache_write INTEGER NOT NULL, key_fp TEXT, cost, cost_in, cost_out, cost_cache_read, cost_cache_write,
+        cost_unsplit, price_label TEXT NOT NULL, latency_s REAL NOT NULL, request_msgs INTEGER NOT NULL,
+        session_id TEXT NOT NULL, limits TEXT, extra TEXT,
+        PRIMARY KEY (day, seq))""")
+    conn.execute("CREATE INDEX records_order ON records (ts_epoch, day, seq)")
+    conn.execute("""CREATE TABLE days (
+        day TEXT PRIMARY KEY, byte_offset INTEGER NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL,
+        gz INTEGER NOT NULL, fp TEXT NOT NULL)""")
+
+
+_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_v1, _v2]
+SCHEMA_VERSION = len(_MIGRATIONS)
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (key, str(value)))
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    return int(get_meta(conn, "schema_version") or 0)
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply missing migrations; return how many ran (0 = already current)."""
+    ran = 0
+    for version in range(schema_version(conn) + 1, SCHEMA_VERSION + 1):
+        with conn:
+            _MIGRATIONS[version - 1](conn)
+            set_meta(conn, "schema_version", str(version))
+        ran += 1
+    return ran
+
+
+def connect() -> sqlite3.Connection:
+    """Return the shared connection, opening and migrating it on first use."""
+    global _conn
+    if _conn is None:
+        parent = os.path.dirname(DB_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        migrate(conn)
+        _conn = conn
+    return _conn
+
+
+def close() -> None:
+    """Close the shared connection (tests, or before forking)."""
+    global _conn
+    if _conn is not None:
+        _conn.close()
+        _conn = None

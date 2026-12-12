@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from monitok import logfiles, parser_mitm, server
+from monitok import logfiles, parser_mitm, server, store
 
 _TMP = Path(__file__).parent.parent / "tmp"
 
@@ -122,7 +122,7 @@ def test_ingest_all_same_totals_plain_or_gz(logdir, monkeypatch):
     _write(logdir, "2026-10-01")
     _write(logdir, "2026-10-02", gz=True)
     monkeypatch.setattr(server, "LOG_DIR", str(logdir))
-    server.DashboardHandler.cursors = {}
-    recs = server.DashboardHandler.ingest_all()
+    assert server.DashboardHandler.ingest() == 10
+    recs = store.records_since(0)
     assert len(recs) == 10
     assert [r["ts"][:10] for r in recs] == ["2026-10-01"] * 5 + ["2026-10-02"] * 5

@@ -30,6 +30,7 @@ Every dashboard setting below can go in the file, for the dashboard, `monitok cl
 | `MONITOK_AUTOPRICING` | on | `0` disables price downloads; the static table is used |
 | `MONITOK_PRICING_SOURCE` | `direct` | `direct`, `llm-pricing` or `models-pricing` ([pricing.md](pricing.md)) |
 | `MONITOK_DATA_DIR` | `~/.local/share/monitok` (`$XDG_DATA_HOME/monitok`) | Price cache, price-refresh log, manual overrides |
+| `MONITOK_DB_FILE` | `<data dir>/monitok.db` | SQLite request index. Safe to delete: rebuilt from the logs at the next start (`python3 -m monitok reindex` does it now) |
 | `MONITOK_PRICING_FILE` | `<data dir>/mitm_pricing.json` | Dated price cache |
 | `MONITOK_PRICE_OVERRIDES_FILE` | `<data dir>/price_overrides.json` | Manual rate overrides |
 | `LLM_PRICING_REPO_DIR`, `MODELS_PRICING_REPO_DIR` | `../llm-pricing`, `../models-pricing` | Local catalogs for the matching `MONITOK_PRICING_SOURCE` |

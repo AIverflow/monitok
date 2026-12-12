@@ -91,16 +91,14 @@ def test_oneshot_prints_dashboard(log_dir, capsys):
     assert "$0.0030" in out  # spent = 0.001 + 0.002, 4-decimal KPI format
 
 
-# ------------------------------------------------------- incremental IO
+# ------------------------------------------------------- read from the DB
 
-def test_collect_records_incremental(tmp_path):
+def test_collect_records_reads_index_incrementally(tmp_path):
     path = _write_log(tmp_path, _sample_lines())
-    cursors: dict = {}
-    recs1, cursors = cli.collect_records(str(tmp_path), cursors)
+    recs1 = cli.collect_records(str(tmp_path), "day")
     assert len(recs1) == 2
-    assert cursors[path] > 0  # byte cursor advanced
 
-    # append a third line -> only the new line comes back
+    # append a third line -> the next read indexes it, and nothing is counted twice
     with open(path, "a", encoding="utf-8") as f:
         ts = (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime(
             "%Y-%m-%dT%H:%M:%S.%f+00:00"
@@ -114,18 +112,15 @@ def test_collect_records_incremental(tmp_path):
             "total_cost_usd": 0.0,
         }) + "\n")
 
-    recs2, cursors = cli.collect_records(str(tmp_path), cursors)
-    assert len(recs2) == 1
-    assert recs2[0]["provider"] == "Nous"
+    recs2 = cli.collect_records(str(tmp_path), "day")
+    assert len(recs2) == 3
+    assert {r["provider"] for r in recs2} == {"DeepSeek", "OpenRouter", "Nous"}
 
-    recs3, _ = cli.collect_records(str(tmp_path), cursors)
-    assert recs3 == []
+    assert len(cli.collect_records(str(tmp_path), "day")) == 3
 
 
 def test_collect_records_missing_dir_is_safe():
-    recs, cursors = cli.collect_records("/nonexistent/nowhere", {})
-    assert recs == []
-    assert cursors == {}
+    assert cli.collect_records("/nonexistent/nowhere", "day") == []
 
 
 # ------------------------------------------------------------- parsing
@@ -287,7 +282,6 @@ def test_render_dashboard_includes_new_panels(log_dir, capsys):
 
 
 def test_app_audit_table_styled_apps(monkeypatch):
-    import monitok.aggregator as agg
 
     now = datetime.now(timezone.utc)
     recs = []
@@ -299,8 +293,8 @@ def test_app_audit_table_styled_apps(monkeypatch):
             "tokens_reasoning": 0, "tokens_cache_read": 0, "tokens_cache_write": 0,
             "cost": 0.001, "latency_s": 1.0, "session_id": "s",
         })
-    monkeypatch.setattr(agg, "_records", recs)
-    table = cli.build_app_audit_table({}, "day")
+
+    table = cli.build_app_audit_table({}, "day", records=recs)
     text = _render_text(table)
     assert "hermes" in text
     assert "unknown" in text

@@ -24,9 +24,7 @@ def slow(tmp_path, monkeypatch):
         "prompt_tokens": 1000, "completion_tokens": 10}) + "\n")
     monkeypatch.setattr(server, "LOG_DIR", str(logs))
     server.clear_response_cache()
-    aggregator._records.clear()
     aggregator._prev_cache.clear()
-    server.DashboardHandler.cursors = {}
     server.DashboardHandler._ov_seen = {}
     state = {"active": 0, "max": 0, "delay": 0.0}
     guard = threading.Lock()

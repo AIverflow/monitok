@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from monitok import aggregator as ag
-from monitok import presenter, server
+from monitok import presenter, server, store
 
 
 def _records(now: datetime, n: int = 400, seed: int = 3) -> list[dict]:
@@ -110,10 +110,7 @@ def test_create_server_does_not_aggregate_periods_at_boot(tmp_path, monkeypatch)
         '"prompt_tokens": 5, "completion_tokens": 1}\n' % now.strftime("%Y-%m-%dT%H:%M:%S"))
     monkeypatch.setattr(server, "LOG_DIR", str(tmp_path))
     monkeypatch.setattr(ag, "_compute_period", lambda *a, **k: (_ for _ in ()).throw(AssertionError("computed at boot")))
-    ag._records.clear()
-    server.DashboardHandler.cursors = {}
     httpd = server.create_server("127.0.0.1", 0)
     httpd.server_close()
-    assert len(ag._records) == 1 and server.DashboardHandler.total_records == 1
-    assert len(ag.records_since(datetime(2000, 1, 1))) == 1
-    ag._records.clear()
+    assert store.count() == 1
+    assert len(store.records_since(datetime(2000, 1, 1))) == 1

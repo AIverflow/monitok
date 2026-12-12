@@ -75,6 +75,19 @@ PROVIDER_CANON = {
     "nvidia": "NVIDIA",
 }
 
+#: Version of the record format. Bump it whenever a change here alters the records built from the same
+#: lines (a field, a rule, a cost formula): the SQLite index (``store.py``) then rebuilds itself at boot.
+PARSER_VERSION = 1
+
+#: Capture fields ``_to_record`` reads. Every other field of a line is a raw fact the record does not
+#: carry (host, path, peer, method, ...): ``parse(..., extras=[])`` hands those back per record.
+_READ_FIELDS = frozenset((
+    "ts", "provider", "model", "resp_model", "prompt_preview", "status", "app", "source",
+    "prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens",
+    "cache_read_input_tokens", "cache_creation_input_tokens", "key_fp",
+    "reported_cost_usd", "reported_cost_source", "total_cost_usd", "latency_s", "request_msgs", "limits",
+))
+
 #: Exact text of a capture line whose model is null (see parse()).
 _NULL_MODEL = '"model": null'
 
@@ -366,7 +379,12 @@ def reprice(record: dict) -> bool:
     return True
 
 
-def parse(path: str, cursor: int = 0) -> tuple[list[dict], int]:
+def _extra_of(raw: dict) -> dict:
+    """The fields of a capture line that the parser does not read (see ``_READ_FIELDS``)."""
+    return {k: v for k, v in raw.items() if k not in _READ_FIELDS}
+
+
+def parse(path: str, cursor: int = 0, extras: list | None = None) -> tuple[list[dict], int]:
     """Parse JSONL lines from byte offset *cursor*, returning new unified records.
 
     Args:
@@ -375,6 +393,8 @@ def parse(path: str, cursor: int = 0) -> tuple[list[dict], int]:
             uncompressed positions).
         cursor: Byte offset to resume from (0 = start of file). A new day's
             file always starts at cursor 0.
+        extras: When a list is given, one dict per returned record is appended to it,
+            in the same order: the line's fields the record does not carry (``_extra_of``).
 
     Returns:
         ``(records, new_cursor)`` — the unified records parsed since *cursor*
@@ -453,6 +473,8 @@ def parse(path: str, cursor: int = 0) -> tuple[list[dict], int]:
                     )
                     continue
                 records.append(record)
+                if extras is not None:
+                    extras.append(_extra_of(raw))
         if bad:
             # One warning per file and pass, not one per line.
             logger.warning(
@@ -470,7 +492,7 @@ PARSE_WORKERS = config.PARSE_WORKERS
 PARALLEL_MIN_BYTES = 8 * 1024 * 1024
 
 
-def _parse_in_worker(path: str) -> tuple[list[dict], int, set[str]]:
+def _parse_in_worker(path: str, with_extras: bool = False) -> tuple[list[dict], int, set[str], list | None]:
     """Pool task: ``parse(path, 0)`` plus the models it saw.
 
     ``_note_model`` may fetch fresh prices (network, cache file): not something eight
@@ -485,12 +507,15 @@ def _parse_in_worker(path: str) -> tuple[list[dict], int, set[str]]:
         return False
 
     _note_model = _collect  # this process only; the parent keeps the real function
-    records, cursor = parse(path, 0)
-    return records, cursor, seen
+    extras = [] if with_extras else None
+    records, cursor = parse(path, 0, extras)
+    return records, cursor, seen, extras
 
 
-def parse_many(paths: list[str]) -> list[tuple[list[dict], int]]:
+def parse_many(paths: list[str], with_extras: bool = False) -> list[tuple]:
     """``parse(path, 0)`` for each path: ``[(records, cursor), ...]`` in the order of *paths*.
+
+    With *with_extras*, each item is ``(records, cursor, extras)`` (see ``parse``).
 
     Files are independent, so a big seed runs on a process pool (fork); the result is the
     same list, in the same order, as the serial loop (records are pickled back, ~0.5 s for
@@ -501,18 +526,27 @@ def parse_many(paths: list[str]) -> list[tuple[list[dict], int]]:
     workers = min(PARSE_WORKERS, len(paths))
     if workers < 2 or sum(sizes.values()) < PARALLEL_MIN_BYTES or threading.active_count() > 1:
         # (forking a multi-threaded process can deadlock the child: only the boot thread seeds)
-        return [parse(p, 0) for p in paths]
+        if not with_extras:
+            return [parse(p, 0) for p in paths]
+        out = []
+        for p in paths:
+            extras: list = []
+            records, cursor = parse(p, 0, extras)
+            out.append((records, cursor, extras))
+        return out
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork")) as pool:
         # biggest first so one large file does not start last; results are read back in path order
-        futures = {p: pool.submit(_parse_in_worker, p) for p in sorted(paths, key=lambda p: -sizes[p])}
+        futures = {p: pool.submit(_parse_in_worker, p, with_extras) for p in sorted(paths, key=lambda p: -sizes[p])}
         results = [futures[p].result() for p in paths]
     models: set[str] = set()
-    for _, _, seen in results:
+    for _, _, seen, _ in results:
         models |= seen
     refreshed = {m for m in sorted(models) if _note_model(m)}
     if refreshed:  # a new model triggered a price refresh: its records were priced before it
-        for records, _, _ in results:
+        for records, _, _, _ in results:
             for r in records:
                 if r["model"] in refreshed:
                     reprice(r)
-    return [(records, cursor) for records, cursor, _ in results]
+    if with_extras:
+        return [(records, cursor, extras) for records, cursor, _, extras in results]
+    return [(records, cursor) for records, cursor, _, _ in results]

@@ -6,6 +6,7 @@ minimal ``__main__.py`` from the first version::
     python -m monitok serve                      # start the HTTP server
     python -m monitok parse --file <path> [--limit <n>]
     python -m monitok cli ...                    # Rich CLI
+    python -m monitok reindex                    # rebuild the SQLite request index from the logs
 
 Pattern follows hermes-analytics ``main.py`` (sys.path
 handling + argparse dispatch). The ``cli`` subcommand is intercepted BEFORE
@@ -45,6 +46,18 @@ def cmd_parse(file_path: str, limit: int | None) -> int:
     return 0
 
 
+def cmd_reindex() -> int:
+    """Empty the SQLite request index and rebuild it from the capture logs."""
+    import time
+
+    from monitok import db, store
+
+    t0 = time.monotonic()
+    rows = store.reindex()
+    print(f"reindexed {rows} records from {store.LOG_DIR} into {db.DB_FILE} in {time.monotonic() - t0:.1f}s")
+    return 0
+
+
 def cmd_cli(argv: list[str]) -> int:
     """Delegate the raw remainder to cli.main (Rich dashboard)."""
     from monitok.cli import main as cli_main
@@ -65,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="python -m monitok",
-        description="Monitok — serve, parse, cli",
+        description="Monitok — serve, parse, reindex, cli",
     )
     parser.add_argument("--version", action="version", version=f"monitok {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -78,12 +91,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=None, help="Max records to print (default: all)")
     p.set_defaults(func=cmd_parse)
 
+    p = sub.add_parser("reindex", help="Rebuild the SQLite request index from the capture logs")
+    p.set_defaults(func=cmd_reindex)
+
     args = parser.parse_args(argv)
 
     if args.command == "serve":
         return cmd_serve()
     if args.command == "parse":
         return cmd_parse(args.file, args.limit)
+    if args.command == "reindex":
+        return cmd_reindex()
     return 2
 
 

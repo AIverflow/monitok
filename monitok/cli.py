@@ -11,10 +11,10 @@ Usage::
     python -m monitok cli --period day --live 1h  # live, 30 s refresh
     python -m monitok cli --period day --json    # API JSON to stdout
 
-Pipeline: read ``config.LOG_DIR/<YYYY-MM-DD>.jsonl`` files via
-``parser_mitm.parse`` (per-file byte cursors), aggregate via
-``aggregator.Aggregator`` (incremental store), format via ``presenter``
-(``to_cli`` for Rich rendering, ``to_api_response`` for --json).
+Pipeline: ``store.ingest`` catches the SQLite index up with the
+``config.LOG_DIR`` day files, ``store.records_since`` reads the period's
+window back, ``aggregator.compute_buckets`` aggregates, and ``presenter``
+formats (``to_cli`` for Rich rendering, ``to_api_response`` for --json).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import shutil
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from rich import box
@@ -36,10 +36,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from monitok import config
-from monitok.aggregator import Aggregator
-from monitok.logfiles import list_logs
-from monitok.parser_mitm import parse
+from monitok import config, store
+from monitok.aggregator import PERIOD_BUCKETS, compute_buckets
 from monitok.presenter import to_api_response, to_cli
 
 logger = logging.getLogger(__name__)
@@ -74,40 +72,39 @@ def parse_window(s: str) -> int:
 
 
 # ── log ingestion ─────────────────────────────────────────────────────
-def log_files(log_dir: str) -> list[str]:
-    """Sorted list of capture log paths (``*.jsonl``, or ``.jsonl.gz`` once compressed) under *log_dir*."""
-    return list_logs(log_dir)
+def _utcnow() -> datetime:
+    """Naive UTC now, the form the aggregator and ``store.records_since`` use."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def collect_records(log_dir: str, cursors: dict[str, int]) -> tuple[list[dict], dict[str, int]]:
-    """Parse only newly appended lines of every log file since its cursor.
+def _window_start(period: str, now: datetime) -> datetime:
+    """Start of the records *period* needs: its window plus the one before it (previous_period)."""
+    p = PERIOD_BUCKETS[period]
+    length = timedelta(days=p["days"]) if "days" in p else timedelta(hours=p["hours"])
+    return now - 2 * length
 
-    Files not in *cursors* start at byte offset 0 (a new day's file is read
-    in full on first sight — the parser's per-file cursor pattern). Returns
-    ``(new_records, updated_cursors)``. A missing directory yields no
-    records and leaves the cursors map untouched.
+
+def collect_records(log_dir: str, period: str, now: datetime | None = None) -> list[dict]:
+    """Records of *period*'s window (and the one before), read from the SQLite index.
+
+    ``store.ingest`` first indexes the new lines and days of *log_dir* (the logs are read, never
+    re-parsed by the caller), then ``store.records_since`` reads the window. A missing directory adds
+    nothing; rows already indexed are still returned.
     """
-    records: list[dict] = []
-    for path in log_files(log_dir):
-        recs, new_cursor = parse(path, cursors.get(path, 0))
-        if recs:
-            records.extend(recs)
-        cursors[path] = new_cursor
-    return records, cursors
+    now = _utcnow() if now is None else now
+    store.ingest(log_dir)
+    return store.records_since(_window_start(period, now))
 
 
-def load_and_aggregate(
-    log_dir: str, cursors: dict[str, int], aggregator: Aggregator
-) -> tuple[dict, dict[str, int]]:
-    """Ingest new log lines into *aggregator* and recompute all periods.
+def load_and_aggregate(log_dir: str, period: str) -> tuple[dict, list[dict]]:
+    """Read *period*'s records from the index and aggregate them.
 
-    Returns ``(aggregated, updated_cursors)`` where *aggregated* is the bare
-    ``{period: {...}}`` dict from ``Aggregator.bucket()`` — the shape the
-    presenter accepts. ``bucket()`` with an empty record list recomputes
-    without extending, so idle refreshes still advance the timelines.
+    Returns ``(aggregated, records)``: *aggregated* is the ``{period: {...}}`` dict from
+    ``compute_buckets`` (the shape the presenter accepts); *records* are the rows read, for the app audit.
     """
-    records, cursors = collect_records(log_dir, cursors)
-    return aggregator.bucket(records), cursors
+    now = _utcnow()
+    records = collect_records(log_dir, period, now)
+    return compute_buckets(records, now), records
 
 
 # ── rendering ─────────────────────────────────────────────────────────
@@ -260,11 +257,9 @@ def _provider_color(name: str) -> str:
 def build_app_audit_table(aggregated: dict, period: str, records: list[dict] | None = None) -> Table:
     """Rich table: per-app usage audit (who is calling LLMs).
 
-    *records* defaults to the aggregator module store (server pattern);
-    the CLI passes its own ``Aggregator`` instance's store, which the
-    module store never sees.
+    *records*: the records read for the period (none = empty).
     """
-    from monitok.aggregator import _parse_ts, _compute_totals, _records, PERIOD_BUCKETS
+    from monitok.aggregator import _parse_ts, _compute_totals, PERIOD_BUCKETS
     from datetime import timedelta
 
     p = PERIOD_BUCKETS.get(period, PERIOD_BUCKETS["day"])
@@ -273,7 +268,7 @@ def build_app_audit_table(aggregated: dict, period: str, records: list[dict] | N
         start = now - timedelta(days=p["days"])
     else:
         start = now - timedelta(hours=p["hours"])
-    all_recs = _records if records is None else records
+    all_recs = [] if records is None else records
     period_recs = [r for r in all_recs if _parse_ts(r["ts"]) >= start]
 
     by_app: dict[str, list[dict]] = {}
@@ -375,14 +370,11 @@ def render_dashboard(aggregated: dict, period: str, status: str = "", term_w: in
 
 # ── live mode ─────────────────────────────────────────────────────────
 def run_live(period: str, duration_s: int, refresh_s: int = config.REFRESH_SECONDS, screen: bool = True) -> int:
-    """Live dashboard: re-read logs incrementally and refresh every *refresh_s*.
+    """Live dashboard: re-read the DB on each refresh, every *refresh_s* seconds.
 
-    Runs for *duration_s* seconds (or until Ctrl+C). The aggregator keeps an
-    instance-local store; per-file byte cursors make each refresh read only
-    newly appended lines.
+    Runs for *duration_s* seconds (or until Ctrl+C). Each refresh catches the index up with the logs
+    (only new lines are parsed) and reads the period's window from it.
     """
-    cursors: dict[str, int] = {}
-    aggregator: Aggregator = Aggregator([])
     end = time.monotonic() + duration_s
     try:
         with Live(
@@ -391,13 +383,13 @@ def run_live(period: str, duration_s: int, refresh_s: int = config.REFRESH_SECON
             screen=screen,
         ) as live:
             while True:
-                aggregated, cursors = load_and_aggregate(LOG_DIR, cursors, aggregator)
+                aggregated, records = load_and_aggregate(LOG_DIR, period)
                 live.update(
                     render_dashboard(
                         aggregated,
                         period,
                         f"refresh every {refresh_s}s · Ctrl+C to quit",
-                        records=aggregator._store,
+                        records=records,
                     )
                 )
                 remaining = end - time.monotonic()
@@ -499,16 +491,16 @@ def main(argv: list[str] | None = None) -> int:
         return run_live(args.period, args.live)
 
     console = Console()
-    cursors: dict[str, int] = {}
-    aggregator: Aggregator = Aggregator([])
-    aggregated, _ = load_and_aggregate(LOG_DIR, cursors, aggregator)
+    aggregated, records = load_and_aggregate(LOG_DIR, args.period)
 
     if args.json:
-        resp: dict[str, Any] = to_api_response(aggregated, args.period)
+        # total_records as the server reports it: every indexed row, not just the window read here
+        wrapped = {"periods": aggregated, "meta": {"total_records": store.count()}}
+        resp: dict[str, Any] = to_api_response(wrapped, args.period)
         print(json.dumps(resp, indent=2, default=str))
         return 0
 
-    console.print(render_dashboard(aggregated, args.period, records=aggregator._store))
+    console.print(render_dashboard(aggregated, args.period, records=records))
     return 0
 
 
