@@ -1732,7 +1732,7 @@ SERIES_COLS: tuple[str, ...] = (
     "ts", "app", "provider", "model", "api_calls", "errors", "cost",
     "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_hit",
     "tokens_cache_write", "tokens_reasoning", "latency_sum_s", "latency_count",
-    "reasoning_calls", "tokens_out_reporting",
+    "reasoning_calls", "tokens_out_reporting", "stop_known", "stop_cut", "stop_refusal",
 )
 
 
@@ -1825,7 +1825,7 @@ def _series_from_facts(facts: list[tuple], bucket: str) -> dict:
         key = (bucket_of(dt), app, provider, name)
         e = acc.get(key)
         if e is None:
-            e = acc[key] = [0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0]
+            e = acc[key] = [0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0]
         e[0] += 1
         if err:
             e[1] += 1
@@ -1841,6 +1841,12 @@ def _series_from_facts(facts: list[tuple], bucket: str) -> dict:
         if reas > 0 or _r.get("reasoning_reported"):
             e[11] += 1
             e[12] += tout
+        if not err and _r.get("stop_class") and 200 <= (_r.get("status") or 0) < 300:
+            e[13] += 1
+            if _r["stop_class"] == "cut":
+                e[14] += 1
+            elif _r["stop_class"] == "refusal":
+                e[15] += 1
     rows = []
     for key in sorted(acc):
         e = acc[key]
@@ -1848,6 +1854,58 @@ def _series_from_facts(facts: list[tuple], bucket: str) -> dict:
         e[9] = round(e[9], 4)
         rows.append([*key, *e])
     return {"cols": list(SERIES_COLS), "rows": rows}
+
+
+STOP_CLASSES = ("end", "cut", "tool", "refusal", "other")
+
+
+def _empty_stops() -> dict:
+    return {"ok_calls": 0, "known": 0, "unknown": 0, "by_class": dict.fromkeys(STOP_CLASSES, 0),
+            "models": [], "errors": 0, "error_types": {}, "error_types_unknown": 0, "by_status_type": {}}
+
+
+def _stops_from_facts(facts: list[tuple]) -> dict:
+    """Stop classes of the successful calls and error types of the failed ones (additive counters).
+
+    ``known`` = successful (2xx) calls that carry a ``stop_class``; ``unknown`` = the other successful
+    calls (captured before the capture kept it), left out of every share. ``models`` = one row per
+    (provider, model) with the counts per class. ``error_types`` counts the failed calls by raw
+    ``error_type`` (``unknown`` when absent) and ``by_status_type`` splits them by HTTP status.
+    """
+    out = _empty_stops()
+    by_class = out["by_class"]
+    models: dict[tuple[str, str], dict] = {}
+    types: dict[str, int] = {}
+    by_status: dict[int, dict[str, int]] = {}
+    for f in facts:
+        r = f[0]
+        if f[F_ERR]:
+            out["errors"] += 1
+            t = r.get("error_type") or "unknown"
+            types[t] = types.get(t, 0) + 1
+            st = by_status.setdefault(int(r.get("status") or 0), {})
+            st[t] = st.get(t, 0) + 1
+            continue
+        status = r.get("status") or 0
+        if not 200 <= status < 300:
+            continue
+        out["ok_calls"] += 1
+        cls = r.get("stop_class")
+        if not cls:
+            out["unknown"] += 1
+            continue
+        out["known"] += 1
+        by_class[cls] = by_class.get(cls, 0) + 1
+        m = models.get((f[1], f[3]))
+        if m is None:
+            m = models[(f[1], f[3])] = {"name": f[3], "provider": f[1], "known": 0, **dict.fromkeys(STOP_CLASSES, 0)}
+        m["known"] += 1
+        m[cls] = m.get(cls, 0) + 1
+    out["models"] = sorted(models.values(), key=lambda m: (-(m["cut"] + m["refusal"]), -m["known"], m["name"]))
+    out["error_types"] = dict(sorted((k, v) for k, v in types.items() if k != "unknown"))
+    out["error_types_unknown"] = types.get("unknown", 0)
+    out["by_status_type"] = {s: dict(sorted(t.items())) for s, t in sorted(by_status.items())}
+    return out
 
 
 def _compute_series(records: list[dict], bucket: str) -> dict:
@@ -1969,6 +2027,7 @@ def _compute_period_body(records: list[dict], period_name: str, now: datetime, g
             "apps": {},
             "series": {"cols": list(SERIES_COLS), "rows": []},
             "rates": {"cols": list(RATES_COLS), "rows": []},
+            "stops": _empty_stops(),
             "error_breakdown": {
                 "by_status": {}, "by_status_class": {"4xx": 0, "5xx": 0},
                 "by_provider": {}, "by_provider_status": {}, "by_app": {},
@@ -1991,6 +2050,7 @@ def _compute_period_body(records: list[dict], period_name: str, now: datetime, g
         "apps": _apps_from_facts(facts),
         "series": _series_from_facts(facts, bucket),
         "rates": _rates_from_facts(facts, bucket),
+        "stops": _stops_from_facts(facts),
         "error_breakdown": _compute_error_breakdown(period_records),
         "sparklines": _sparklines_from_facts(facts, bucket),
         "previous_period": _compute_previous_period(records, period_name, now, window, prev_cache_key),

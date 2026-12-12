@@ -97,7 +97,7 @@ def test_api_response_period_entries_shape():
         assert set(period) == {
             "totals", "daily", "previous_daily", "models", "providers", "sparklines",
             "error_breakdown", "previous_period", "request_matrix",
-            "top_requests", "apps", "activity_heatmap", "series", "rates",
+            "top_requests", "apps", "activity_heatmap", "series", "rates", "stops",
         }, name
         assert set(period["totals"]) == {
             "cost",

@@ -6,6 +6,13 @@ function chartErrorsOverTime(box) {
   card.innerHTML = `<h3>Errors over time<span class="topn"><span class="seg" role="group" aria-label="Errors over time: count or rate"></span></span></h3><p class="q">HTTP responses in the selected window.</p>`;
   box.appendChild(card);
 
+  if (!document.getElementById("err-style")) {
+    const style = document.createElement("style");
+    style.id = "err-style";
+    const css0 = `.err-groups{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;margin:4px 0 12px}.err-groups caption{text-align:left;color:var(--muted);font-size:11px;padding:0 0 6px}.err-groups th{text-align:left;color:var(--muted);font-weight:500}.err-groups th,.err-groups td{padding:5px 7px;border-bottom:1px solid var(--grid)}.err-groups td{color:var(--ink2)}.err-groups .r{text-align:right}.err-groups .err-help{color:var(--muted);font-size:11px}.err-groups tbody tr{cursor:pointer}.err-groups tbody tr:hover,.err-groups tbody tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;background:var(--raise)}.err-show-all{color:var(--ink2);background:var(--surface);border:1px solid var(--axis);border-radius:5px;padding:4px 8px;margin:0 0 10px;cursor:pointer}.err-show-all:focus-visible{outline:2px solid var(--accent);outline-offset:2px}`;
+    style.textContent = css0 + css0.replaceAll(".err-groups", ".err-tbl");
+    document.head.appendChild(style);
+  }
   const B = (P && P.daily) || [];
   const totals = (P && P.totals) || {};
   const byStatus = (P && P.error_breakdown && P.error_breakdown.by_status) || {};
@@ -20,6 +27,8 @@ function chartErrorsOverTime(box) {
     card.style.paddingBottom = "12px";
     return;
   }
+
+  errorTypeTable(card);
 
   const pairCalls = new Map();
   (P.request_matrix || []).forEach(row => {
@@ -73,12 +82,6 @@ function chartErrorsOverTime(box) {
     });
     card.appendChild(toggle);
   }
-  if (!document.getElementById("err-style")) {
-    const style = document.createElement("style");
-    style.id = "err-style";
-    style.textContent = `.err-groups{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;margin:4px 0 12px}.err-groups caption{text-align:left;color:var(--muted);font-size:11px;padding:0 0 6px}.err-groups th{text-align:left;color:var(--muted);font-weight:500}.err-groups th,.err-groups td{padding:5px 7px;border-bottom:1px solid var(--grid)}.err-groups td{color:var(--ink2)}.err-groups .r{text-align:right}.err-groups .err-help{color:var(--muted);font-size:11px}.err-groups tbody tr{cursor:pointer}.err-groups tbody tr:hover,.err-groups tbody tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;background:var(--raise)}.err-show-all{color:var(--ink2);background:var(--surface);border:1px solid var(--axis);border-radius:5px;padding:4px 8px;margin:0 0 10px;cursor:pointer}.err-show-all:focus-visible{outline:2px solid var(--accent);outline-offset:2px}`;
-    document.head.appendChild(style);
-  }
   table.addEventListener("click", event => {
     const row = event.target.closest("tr[data-app]");
     if (row) filterErrorPair(row);
@@ -114,6 +117,24 @@ function chartErrorsOverTime(box) {
     drawPlot();
   });
   drawPlot();
+}
+
+// Failed calls by the error type the provider sent (overloaded, rate_limit, invalid_request...), with the HTTP codes each type came with.
+// Calls captured before the capture kept the type are "unknown".
+function errorTypeTable(card) {
+  const st = (P && P.stops) || {}, bySt = st.by_status_type || {}, types = new Map();
+  for (const [status, byType] of Object.entries(bySt)) for (const [t, n] of Object.entries(byType)) {
+    const e = types.get(t) || { type: t, count: 0, status: [] }; e.count += n; e.status.push(status); types.set(t, e);
+  }
+  const rows = [...types.values()].sort((a, b) => (a.type === "unknown") - (b.type === "unknown") || b.count - a.count || a.type.localeCompare(b.type));
+  if (!rows.length) return;
+  const total = rows.reduce((n, r) => n + r.count, 0), known = total - (types.get("unknown") || { count: 0 }).count;
+  const t = document.createElement("table");
+  t.className = "err-tbl err-types";
+  t.innerHTML = `<caption>Errors by type, next to the HTTP status. Share of errors with a known type${known < total ? `; ${fmtN(total - known)} without one (older capture or no error body) are counted unknown and left out of the shares` : ""}.</caption>
+    <thead><tr><th scope="col">Error type</th><th scope="col">HTTP status</th><th class="r" scope="col">Count</th><th class="r" scope="col">% of typed</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${r.type === "unknown" ? "unknown" : escHtml(r.type)}</td><td>${escHtml(r.status.join(", "))}</td><td class="r">${fmtN(r.count)}</td><td class="r">${r.type === "unknown" || !known ? "–" : `${(r.count / known * 100).toFixed(r.count / known < 0.1 ? 1 : 0)}%`}</td></tr>`).join("")}</tbody>`;
+  card.appendChild(t);
 }
 
 function filterErrorPair(row) {

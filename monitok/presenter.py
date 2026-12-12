@@ -117,7 +117,7 @@ def _group_starts(timeline: list[str], target_max: int) -> dict[str, str]:
 
 _SERIES_SUMS = ("api_calls", "errors", "cost", "tokens_in", "tokens_out", "tokens_cache_read",
                 "tokens_cache_hit", "tokens_cache_write", "tokens_reasoning", "latency_sum_s",
-                "latency_count", "reasoning_calls", "tokens_out_reporting")
+                "latency_count", "reasoning_calls", "tokens_out_reporting", "stop_known", "stop_cut", "stop_refusal")
 
 
 def _resample_table(table: dict, timeline: list[str], target_max: int) -> dict:
@@ -510,6 +510,7 @@ def to_api_response(aggregated: dict, period: str = "day", granularity: str | No
                if "series" in pd else {}),
             **({"rates": _resample_rates(pd["rates"], [d["ts"] for d in pd.get("daily", [])], daily_cap)}
                if "rates" in pd else {}),
+            **({"stops": pd["stops"]} if "stops" in pd else {}),
         }
     }
 

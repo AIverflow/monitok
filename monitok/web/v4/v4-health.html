@@ -36,6 +36,7 @@
 <script src="/v4/charts/latency-range.js"></script>
 <script src="/v4/charts/context-size.js"></script>
 <script src="/v4/charts/errors-over-time.js"></script>
+<script src="/v4/charts/cut-refused.js"></script>
 <script src="/v4/charts/bubble-timeline.js"></script>
 <script src="/v4/charts/cache-hit.js"></script>
 <script src="/v4/charts/quadrant-a.js"></script>
@@ -63,7 +64,7 @@ function renderPage() {
   assignColors(ranked);
   const box = id => $(id);
   const dims = S.healthBy, g = draw => withGroupedModels(dims, draw);
-  groupIgnored(dims, box("row-a"), "provider, and app × provider for errors", () => { chartProviderHealth(box("row-a")); chartErrorsOverTime(box("row-a")); });
+  groupIgnored(dims, box("row-a"), "provider, and app × provider for errors", () => { chartProviderHealth(box("row-a")); chartErrorsOverTime(box("row-a")); chartCutRefused(box("row-a")); });
   g(() => { chartLatencyRange(box("row-b")); chartBubbleTimeline(box("row-b")); chartCacheHit(box("row-c")); chartContextSize(box("row-c"));
     chartQuadrantA(box("row-d")); chartQuadrantB(box("row-d")); chartReportCards(box("row-e")); });
   chartAppModelTable(box("row-f"), { dims });

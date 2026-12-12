@@ -20,6 +20,7 @@ TIMEOUT = 30000
 CARD_TITLES = [
     "Provider health",
     "Errors over time",
+    "Cut and refused responses",
     "Latency range per model",
     "Bubble timeline",
     "Cache hit per model",

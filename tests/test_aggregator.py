@@ -142,7 +142,7 @@ def test_each_period_has_expected_shape():
         assert set(p.keys()) == {
             "totals", "daily", "previous_daily", "models", "providers", "sparklines",
             "error_breakdown", "previous_period", "request_matrix",
-            "top_requests", "apps", "activity_heatmap", "series", "rates",
+            "top_requests", "apps", "activity_heatmap", "series", "rates", "stops",
         }, period
         assert set(p["totals"].keys()) == {
             "cost",
