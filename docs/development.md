@@ -13,7 +13,7 @@ capture/monitok_capture.py -> <day>.jsonl -> parser_mitm -> store (SQLite index)
 - `server.py`: stdlib `http.server`, JSON API under `/api/`, pages from `web/v4/`.
 - `pricing.py`, `autopricing.py`, `pricing_sources.py`: rates; see [pricing.md](pricing.md).
 
-State lives in the index (`monitok.db`, see [configuration.md](configuration.md)); nothing else is kept between requests. The index is rebuilt when the parser version changes, when it is deleted, or by `python3 -m monitok reindex`. After a backend change: `./start.sh restart`. `AGENTS.md` has the full file map, conventions and pitfalls.
+State lives in the index (`monitok.db`, see [configuration.md](configuration.md)); nothing else is kept between requests. The index is rebuilt when the parser version changes, when it is deleted, or by `python3 -m monitok reindex`. Stored costs follow price changes by themselves (models whose prices changed are re-priced at the next price refresh or start); `python3 -m monitok reprice` re-prices every row. After a backend change: `./start.sh restart`. `AGENTS.md` has the full file map, conventions and pitfalls.
 
 ## Tests
 

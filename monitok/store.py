@@ -4,7 +4,8 @@ The logs stay the source of truth; the index can be dropped and rebuilt (``pytho
 Rows are the parser's records, unchanged: ``records_since`` gives back dicts equal to what
 ``parser_mitm.parse`` built (same keys, types and values). A record without ``limits`` has NULL in that
 column and no key when read back. ``extra`` keeps, as JSON, the line's fields the parser does not read
-(host, path, peer, method, ...), see ``parser_mitm._extra_of``; it is not part of the record.
+(host, path, peer, method, ...), see ``parser_mitm._extra_of``; it is not part of the record. Nor is
+``cost_embedded``, the line's legacy embedded charge (``total_cost_usd``), kept for re-pricing.
 
 Order: rows are read by ``(ts_epoch, day, seq)``, never by rowid. ``seq`` is the record's position among
 its day's records (0, 1, 2... in file order, no gaps; NOT the physical line number: skipped lines such as
@@ -50,7 +51,7 @@ import sqlite3
 import zlib
 from datetime import datetime, timezone
 
-from monitok import config, db, logfiles, parser_mitm, pricing
+from monitok import autopricing, config, db, logfiles, parser_mitm, pricing
 from monitok.pricing import COST_PARTS
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ FIELDS = (
     "tokens_cache_read", "tokens_cache_write", "key_fp", "cost", *COST_PARTS,
     "price_label", "latency_s", "request_msgs", "session_id",
 )
-_COLUMNS = ("day", "seq", "ts_epoch", *FIELDS, "limits", "extra")
+_COLUMNS = ("day", "seq", "ts_epoch", *FIELDS, "limits", "extra", "cost_embedded")
 _INSERT = f"INSERT INTO records ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 _SELECT = f"SELECT {', '.join(FIELDS)}, limits FROM records"
 _REASONING = FIELDS.index("reasoning_reported")
@@ -88,9 +89,13 @@ def _row(day: str, seq: int, r: dict, extra: dict | None) -> tuple:
     values = [r[f] for f in FIELDS]
     values[_REASONING] = 1 if values[_REASONING] else 0
     limits = r.get("limits")
+    embedded = None
+    if extra and parser_mitm.EMBEDDED_COST_KEY in extra:
+        extra = dict(extra)
+        embedded = extra.pop(parser_mitm.EMBEDDED_COST_KEY)
     return (day, seq, _epoch(r["ts"]), *values,
             None if limits is None else json.dumps(limits),
-            json.dumps(extra) if extra else None)
+            json.dumps(extra) if extra else None, embedded)
 
 
 def _record(row: tuple) -> dict:
@@ -158,6 +163,7 @@ def _clear(conn: sqlite3.Connection, only_if_stale: bool = False) -> None:
             return
         conn.execute("DELETE FROM records")
         conn.execute("DELETE FROM days")
+        conn.execute("DELETE FROM price_fp")
         conn.execute("DELETE FROM meta WHERE key = ?", (_META_OV_SEEN,))
         db.set_meta(conn, "parser_version", str(parser_mitm.PARSER_VERSION))
     _generation += 1
@@ -395,19 +401,28 @@ def count() -> int:
 #
 # A row's cost is computed once, when it is indexed. When prices change afterwards, the stored costs are
 # rewritten with UPDATEs (``parser_mitm.reprice`` on each row, at the rate in force at its own ``ts``;
-# a verified ``actual`` charge is never touched):
+# a verified ``actual`` charge keeps its cost and label, only its cost parts, split pro rata to the
+# rates, are rewritten). A pass reads and prices without a lock, then writes in
+# one ``BEGIN IMMEDIATE`` transaction; each UPDATE matches the row it read (day, seq, ts, provider, model
+# and the old price values), so a row another process replaced or re-priced meanwhile is left as it is:
 #
 # - ``apply_overrides``: rows of the (provider key, model) pairs whose manual override changed since the
 #   last call. ``meta.overrides_seen`` keeps the overrides last applied, so a hand edit made while the
 #   server was down is applied at the next boot; ``_clear`` empties it (a rebuilt index is priced with the
 #   overrides in force at parse time, the first call then finds every pair changed and rewrites nothing).
-# - ``reprice_unpriced``: ``unpriced`` rows of models a newer price table can now price.
+# - ``reprice_changed``: rows of the (provider, model) pairs whose ``pricing.price_fingerprint`` (price
+#   cache histories, static entries, pricing code version) differs from the one stored in table
+#   ``price_fp``. A pair not in the table yet (new model, fresh or migrated index) counts as changed: its
+#   rows may have been priced before a refresh made during the same ingest. ``_clear`` empties the table.
+#   ``reprice_changed(full=True)`` (``python -m monitok reprice``) re-prices every row.
+#
+# A row with ``cost_embedded`` (legacy embedded charge, old capture versions) gets that cost back, split
+# again at the current rates, unless a manual override applies: the same rule as ``parse``.
 
 _META_OV_SEEN = "overrides_seen"
 _REPRICE_COLS = ("day", "seq", "ts", "model", "provider", "tokens_in", "tokens_out", "tokens_cache_hit",
-                 "tokens_cache_read", "tokens_cache_write", "cost", *COST_PARTS, "price_label")
+                 "tokens_cache_read", "tokens_cache_write", "cost", *COST_PARTS, "price_label", "cost_embedded")
 _PRICE_COLS = ("cost", *COST_PARTS, "price_label")
-_UPDATE = (f"UPDATE records SET {', '.join(c + ' = ?' for c in _PRICE_COLS)} WHERE day = ? AND seq = ?")
 _BATCH = 5000
 
 
@@ -415,12 +430,15 @@ def _ov_dump(overrides: dict) -> str:
     return json.dumps(sorted([pk, model, entry] for (pk, model), entry in overrides.items()))
 
 
-def _reprice_rows(conn: sqlite3.Connection, where: str, params: list, keep=None) -> int:
-    """Re-price the non-``actual`` rows matching *where* (optionally filtered by ``keep(row dict)``),
-    write the changed ones in batches; return the number of rows whose cost or label changed."""
-    global _generation
-    cur = conn.execute(f"SELECT {', '.join(_REPRICE_COLS)} FROM records WHERE ({where}) "
-                       "AND price_label != ? ORDER BY ts_epoch, day, seq", [*params, parser_mitm.PRICE_ACTUAL])
+_GUARD = " AND ".join(f"{c} IS ?" for c in ("ts", "provider", "model", *_PRICE_COLS))
+_UPDATE = f"UPDATE records SET {', '.join(c + ' = ?' for c in _PRICE_COLS)} WHERE day = ? AND seq = ? AND {_GUARD}"
+
+
+def _reprice_rows(conn: sqlite3.Connection, where: str, params: list, keep=None) -> tuple[int, list[tuple]]:
+    """Re-price the rows matching *where* (optionally filtered by ``keep(row dict)``), in memory. Returns
+    ``(rows whose cost or label changed, _UPDATE parameters of the rows whose stored values changed)``."""
+    cur = conn.execute(f"SELECT {', '.join(_REPRICE_COLS)} FROM records WHERE {where} "
+                       "ORDER BY ts_epoch, day, seq", params)
     updates: list[tuple] = []
     changed = 0
     while True:
@@ -436,13 +454,17 @@ def _reprice_rows(conn: sqlite3.Connection, where: str, params: list, keep=None)
                 changed += 1
             after = tuple(r[c] for c in _PRICE_COLS)
             if after != before:
-                updates.append((*after, r["day"], r["seq"]))
+                updates.append((*after, r["day"], r["seq"], r["ts"], r["provider"], r["model"], *before))
+    return changed, updates
+
+
+def _write_updates(conn: sqlite3.Connection, updates: list[tuple]) -> int:
+    """Run the ``_UPDATE`` batch inside the caller's open transaction; return the rows written."""
+    written = 0
     for i in range(0, len(updates), _BATCH):
-        with conn:
-            conn.executemany(_UPDATE, updates[i:i + _BATCH])
-    if updates:
-        _generation += 1
-    return changed
+        cur = conn.executemany(_UPDATE, updates[i:i + _BATCH])
+        written += max(cur.rowcount, 0)
+    return written
 
 
 def apply_overrides(current: dict) -> tuple[bool, int]:
@@ -451,13 +473,14 @@ def apply_overrides(current: dict) -> tuple[bool, int]:
     *current* = ``pricing.load_overrides()``. Returns ``(overrides changed, rows whose cost or label
     changed)``. Call it inside ``pricing.overrides_snapshot()`` for one consistent read.
     """
+    global _generation
     conn = db.connect()
     raw = db.get_meta(conn, _META_OV_SEEN)
     seen = {(pk, model): entry for pk, model, entry in json.loads(raw)} if raw else {}
     changed = {k for k in set(current) | set(seen) if current.get(k) != seen.get(k)}
     if not changed:
         return False, 0
-    n = 0
+    n, updates = 0, []
     models = sorted({model for _, model in changed})
     marks = ", ".join("?" * len(models))
     providers = [p for (p,) in conn.execute(f"SELECT DISTINCT provider FROM records WHERE model IN ({marks})",
@@ -465,39 +488,45 @@ def apply_overrides(current: dict) -> tuple[bool, int]:
                  if any(pk == pricing.provider_key(p) for pk, _ in changed)]
     if providers:
         pmarks = ", ".join("?" * len(providers))
-        n = _reprice_rows(conn, f"model IN ({marks}) AND provider IN ({pmarks})", [*models, *providers],
-                          keep=lambda r: (pricing.provider_key(r["provider"]), r["model"]) in changed)
+        n, updates = _reprice_rows(conn, f"model IN ({marks}) AND provider IN ({pmarks})", [*models, *providers],
+                                   keep=lambda r: (pricing.provider_key(r["provider"]), r["model"]) in changed)
     with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        written = _write_updates(conn, updates)
         db.set_meta(conn, _META_OV_SEEN, _ov_dump(current))
+    if written:
+        _generation += 1
     return True, n
 
 
-def reprice_unpriced() -> int:
-    """Re-price the ``unpriced`` rows of each (provider, model) whose newest unpriced row now gets a
-    price; pairs still without a price are not touched. Returns the number of rows changed."""
-    conn = db.connect()
+def reprice_changed(full: bool = False) -> int:
+    """Re-price the rows of the (provider, model) pairs whose price fingerprint changed
+    (or is not stored yet), then store the new fingerprints; *full*: every pair. Returns the number of
+    rows whose cost or label changed; 0 on an index of an older parser version (``ingest`` first). Call
+    it inside ``pricing.overrides_snapshot()``."""
     global _generation
-    # One scan of the unpriced rows (no index on the label; one query per pair was a full scan each).
-    groups: dict[tuple, list[dict]] = {}
-    for row in conn.execute(f"SELECT {', '.join(_REPRICE_COLS)} FROM records WHERE price_label = ? "
-                            "ORDER BY ts_epoch, day, seq", (parser_mitm.PRICE_UNPRICED,)):
-        r = dict(zip(_REPRICE_COLS, row))
-        groups.setdefault((r["provider"], r["model"]), []).append(r)
-    n = 0
-    updates: list[tuple] = []
-    for rows in groups.values():
-        if not parser_mitm.reprice(dict(rows[-1])):
-            continue
-        for r in rows:
-            before = tuple(r[c] for c in _PRICE_COLS)
-            if parser_mitm.reprice(r):
-                n += 1
-            after = tuple(r[c] for c in _PRICE_COLS)
-            if after != before:
-                updates.append((*after, r["day"], r["seq"]))
-    for i in range(0, len(updates), _BATCH):
-        with conn:
-            conn.executemany(_UPDATE, updates[i:i + _BATCH])
-    if updates:
+    autopricing.reload_if_changed()
+    conn = db.connect()
+    if db.get_meta(conn, "parser_version") != str(parser_mitm.PARSER_VERSION):
+        return 0  # rows of an older parser (no cost_embedded): the next ingest rebuilds them
+    pairs = conn.execute("SELECT DISTINCT provider, model FROM records").fetchall()
+    current = {(p, m): pricing.price_fingerprint(m, p) for p, m in pairs}
+    stored = {(p, m): fp for p, m, fp in conn.execute("SELECT provider, model, fp FROM price_fp")}
+    stale = sorted(k for k, fp in current.items() if full or stored.get(k) != fp)
+    if not stale:
+        return 0
+    if full:
+        where, params = "1", []
+    else:
+        where = f"(provider, model) IN (VALUES {', '.join(['(?, ?)'] * len(stale))})"
+        params = [v for pair in stale for v in pair]
+    n, updates = _reprice_rows(conn, where, params)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        written = _write_updates(conn, updates)
+        conn.executemany("INSERT INTO price_fp (provider, model, fp) VALUES (?, ?, ?) "
+                         "ON CONFLICT(provider, model) DO UPDATE SET fp = excluded.fp",
+                         [(p, m, current[(p, m)]) for p, m in stale])
+    if written:
         _generation += 1
     return n

@@ -55,7 +55,23 @@ def _v2(conn: sqlite3.Connection) -> None:
         gz INTEGER NOT NULL, fp TEXT NOT NULL)""")
 
 
-_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_v1, _v2]
+def _v3(conn: sqlite3.Connection) -> None:
+    """Price fingerprints (``store.reprice_changed``): one row per (provider, model) with the
+    ``pricing.price_fingerprint`` its stored costs were last priced with. The index on the pair keeps the
+    ``DISTINCT`` of every check and the per-pair re-pricing reads off the table scan."""
+    conn.execute("CREATE TABLE price_fp (provider TEXT NOT NULL, model TEXT NOT NULL, fp TEXT NOT NULL, "
+                 "PRIMARY KEY (provider, model))")
+    conn.execute("CREATE INDEX records_pair ON records (provider, model)")
+
+
+def _v4(conn: sqlite3.Connection) -> None:
+    """``records.cost_embedded``: the line's legacy embedded charge (capture ``total_cost_usd``), NULL
+    when none, so a re-price gives it back as ``parse`` does. Rows indexed before have NULL; the parser
+    version bump that came with it rebuilds them."""
+    conn.execute("ALTER TABLE records ADD COLUMN cost_embedded")
+
+
+_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_v1, _v2, _v3, _v4]
 SCHEMA_VERSION = len(_MIGRATIONS)
 
 

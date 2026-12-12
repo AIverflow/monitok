@@ -66,6 +66,8 @@ ENABLED = config.AUTOPRICING
 PRICING_SOURCE = config.PRICING_SOURCE
 
 _lookup: dict[str, tuple[list[datetime], list[dict]]] | None = None
+#: ``(id(lookup), cache_key())`` of the lookup ``_build_lookup`` made last (see ``reload_if_changed``).
+_lookup_built: tuple | None = None
 _noted: set[str] = set()
 
 
@@ -175,7 +177,8 @@ def _normalize_history(raw, legacy_date: datetime) -> list[tuple[datetime, dict]
 
 def _build_lookup() -> dict[str, tuple[list[datetime], list[dict]]]:
     """Rebuild {model: (sorted dates, prices)} from the config seed + cache histories."""
-    global _lookup
+    global _lookup, _lookup_built
+    key = cache_key()
     cache = _load_cache()
     legacy_date = _parse_dt(cache.get("openrouter_pricing_last_update"))
     merged: dict[str, list[tuple[datetime, dict]]] = {}
@@ -211,7 +214,29 @@ def _build_lookup() -> dict[str, tuple[list[datetime], list[dict]]]:
                     prices[i] = dict(prices[i], overrides=latest_ovr)
         lookup[model] = (dates, prices)
     _lookup = lookup
+    _lookup_built = (id(lookup), key)
     return lookup
+
+
+def reload_if_changed() -> bool:
+    """Drop the lookup when the cache file changed since it was built (another process refreshed it), so
+    the next read rebuilds it; True when dropped. One ``os.stat``: call it once per pass, not per record.
+    A lookup set by hand (tests) is left alone."""
+    global _lookup
+    if _lookup is None or _lookup_built is None or _lookup_built[0] != id(_lookup):
+        return False
+    if _lookup_built[1] == cache_key():
+        return False
+    _lookup = None
+    return True
+
+
+def lookup_item(key: str) -> tuple[list[datetime], list[dict]] | None:
+    """The dated history ``entry_for(ts, key)`` reads (same key fallback), or None."""
+    item = _get_lookup().get(key)
+    if item is None and "/" in key:
+        item = _get_lookup().get(key.split("/", 1)[1])
+    return item
 
 
 def _get_lookup() -> dict[str, tuple[list[datetime], list[dict]]]:
@@ -226,11 +251,9 @@ def entry_for(ts_iso: str, model: str) -> dict | None:
     Unlike price_for, a cached all-zero entry (a free model the catalog lists at
     $0) is returned as is: "listed at $0" is a known price, "not listed" is not.
     """
-    item = _get_lookup().get(model)
-    if item is None and "/" in model:
-        # Strip provider prefix for OpenRouter cache key compatibility
-        # "openrouter/deepseek/deepseek-v4-flash" -> "deepseek/deepseek-v4-flash"
-        item = _get_lookup().get(model.split("/", 1)[1])
+    # A missing key is retried without its first segment (OpenRouter cache key compatibility:
+    # "openrouter/deepseek/deepseek-v4-flash" -> "deepseek/deepseek-v4-flash").
+    item = lookup_item(model)
     if item is None:
         return None
     dates, prices = item

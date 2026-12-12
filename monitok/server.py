@@ -361,8 +361,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def ingest() -> int:
-        """Catch the SQLite index up with ``LOG_DIR`` (new lines, new days, rewritten days), then price
-        the ``unpriced`` rows a refreshed price table now knows (a new model may trigger a refresh)."""
+        """Catch the SQLite index up with ``LOG_DIR`` (new lines, new days, rewritten days), then re-price
+        the rows whose prices changed since they were stored (a new model may trigger a refresh)."""
         added = store.ingest(LOG_DIR)
         DashboardHandler.sync_prices()
         return added
@@ -384,20 +384,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         clear_response_cache()  # /api/prices shows the override itself
         return n
 
-    #: Price cache identity (``autopricing.cache_key``) last handled by ``sync_prices``; None = not yet.
-    _prices_seen: object = None
+    #: Price cache identity (``autopricing.cache_key``, None when there is no cache file) last handled
+    #: by ``sync_prices``; a fresh ``object()`` = not yet.
+    _prices_seen: object = object()
 
     @classmethod
     def sync_prices(cls) -> int:
-        """After a price table refresh (boot, or ``note_model`` during an ingest), give a cost to the
-        ``unpriced`` rows of models that now have a price (``store.reprice_unpriced``). Runs once per
-        price cache version (the first call of a process always runs: the static tables may have changed
-        with the code). Returns the number of rows changed."""
+        """After a price table refresh (boot, or ``note_model`` during an ingest), re-price the stored
+        rows of the (provider, model) pairs whose price fingerprint changed (``store.reprice_changed``).
+        Runs once per price cache version (the first call of a process always runs: the static tables may
+        have changed with the code). Returns the number of rows changed."""
         key = autopricing.cache_key()
         if key == cls._prices_seen:
             return 0
         with pricing.overrides_snapshot():
-            n = store.reprice_unpriced()
+            n = store.reprice_changed()
         cls._prices_seen = key
         if n:
             aggregator._prev_cache.clear()

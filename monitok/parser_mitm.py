@@ -77,10 +77,12 @@ PROVIDER_CANON = {
 
 #: Version of the record format. Bump it whenever a change here alters the records built from the same
 #: lines (a field, a rule, a cost formula): the SQLite index (``store.py``) then rebuilds itself at boot.
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 
 #: Capture fields ``_to_record`` reads. Every other field of a line is a raw fact the record does not
-#: carry (host, path, peer, method, ...): ``parse(..., extras=[])`` hands those back per record.
+#: carry (host, path, peer, method, ...): ``parse(..., extras=[])`` hands those back per record, plus the
+#: legacy embedded charge under ``EMBEDDED_COST_KEY`` when the line has one (``embedded_cost_of``).
+EMBEDDED_COST_KEY = "total_cost_usd"
 _READ_FIELDS = frozenset((
     "ts", "provider", "model", "resp_model", "prompt_preview", "status", "app", "source",
     "prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens",
@@ -316,19 +318,19 @@ def _to_record(raw: dict) -> dict | None:
     # split pro rata to the parts estimated at catalog rates.
     parts, priced = _breakdown(model, provider_raw, tokens_in, tokens_out,
                                tokens_cache_hit + tokens_cache_read, tokens_cache_write, ts)
-    embedded_cost = raw.get("total_cost_usd")
+    embedded_cost = embedded_cost_of(raw)
     price_label = PRICE_ESTIMATED
     if valid_reported_cost:
         cost = reported_cost
         price_label = PRICE_ACTUAL
         parts = _split_total(cost, parts, priced)
-    elif embedded_cost is None or embedded_cost == "" or _manual_rate(str(model), provider_raw, ts):
+    elif embedded_cost is None or _manual_rate(str(model), provider_raw, ts):
         # (a manual price override also beats a legacy embedded cost)
         cost = round(sum(parts.values()), 6)
         if not priced:
             price_label = PRICE_UNPRICED
     else:
-        cost = _as_float(embedded_cost)
+        cost = embedded_cost
         parts = _split_total(cost, parts, priced)
     record = {
         "ts": ts,
@@ -360,23 +362,41 @@ def _to_record(raw: dict) -> dict | None:
 
 
 def reprice(record: dict) -> bool:
-    """Recompute ``cost``/``price_label`` of one in-memory record from the current
-    rates (used after a manual override change). A verified ``actual`` charge is
-    never touched. Returns True when the record was changed."""
-    if record.get("price_label") == PRICE_ACTUAL:
-        return False
+    """Recompute ``cost``/``price_label`` and the cost parts of one in-memory record from the current
+    rates (after an override or a price table change), as ``parse`` would now. A verified ``actual``
+    charge keeps its cost and label; only its parts are split again at the current rates. A record with
+    ``cost_embedded`` (the line's legacy embedded charge, ``total_cost_usd``, kept by the index) gets
+    that cost back, split again too, unless a manual override applies. Returns True when the cost or
+    the label changed (never for ``actual``)."""
+    model, provider, ts = record.get("model") or "", record.get("provider") or "", record.get("ts")
+    label = record.get("price_label")
+    embedded = record.get("cost_embedded")
     parts, priced = _breakdown(
-        record.get("model") or "", record.get("provider") or "",
+        model, provider,
         int(record.get("tokens_in") or 0), int(record.get("tokens_out") or 0),
         int(record.get("tokens_cache_hit") or 0) + int(record.get("tokens_cache_read") or 0),
-        int(record.get("tokens_cache_write") or 0), record.get("ts"))
-    cost = round(sum(parts.values()), 6)
+        int(record.get("tokens_cache_write") or 0), ts)
+    if label == PRICE_ACTUAL:
+        cost = record.get("cost")
+        parts = _split_total(cost, parts, priced)
+    elif embedded is not None and not _manual_rate(model, provider, ts):
+        cost, label = embedded, PRICE_ESTIMATED
+        parts = _split_total(cost, parts, priced)
+    else:
+        cost = round(sum(parts.values()), 6)
+        label = PRICE_ESTIMATED if priced else PRICE_UNPRICED
     record.update(_round_parts(parts))
-    label = PRICE_ESTIMATED if priced else PRICE_UNPRICED
     if cost == record.get("cost") and label == record.get("price_label"):
         return False
     record["cost"], record["price_label"] = cost, label
     return True
+
+
+def embedded_cost_of(raw: dict) -> float | None:
+    """The legacy embedded charge of a capture line (``total_cost_usd``, old capture versions), as
+    ``_to_record`` reads it, or None when the line has none."""
+    value = raw.get("total_cost_usd")
+    return None if value is None or value == "" else _as_float(value)
 
 
 def _extra_of(raw: dict) -> dict:
@@ -394,7 +414,8 @@ def parse(path: str, cursor: int = 0, extras: list | None = None) -> tuple[list[
         cursor: Byte offset to resume from (0 = start of file). A new day's
             file always starts at cursor 0.
         extras: When a list is given, one dict per returned record is appended to it,
-            in the same order: the line's fields the record does not carry (``_extra_of``).
+            in the same order: the line's fields the record does not carry (``_extra_of``), plus
+            ``EMBEDDED_COST_KEY`` = ``embedded_cost_of`` when the line has an embedded charge.
 
     Returns:
         ``(records, new_cursor)`` — the unified records parsed since *cursor*
@@ -474,7 +495,11 @@ def parse(path: str, cursor: int = 0, extras: list | None = None) -> tuple[list[
                     continue
                 records.append(record)
                 if extras is not None:
-                    extras.append(_extra_of(raw))
+                    extra = _extra_of(raw)
+                    embedded = embedded_cost_of(raw)
+                    if embedded is not None:
+                        extra[EMBEDDED_COST_KEY] = embedded
+                    extras.append(extra)
         if bad:
             # One warning per file and pass, not one per line.
             logger.warning(

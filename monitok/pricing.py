@@ -21,6 +21,7 @@ offering's rate.
 
 import contextlib
 import functools
+import hashlib
 import json
 import math
 import os
@@ -830,3 +831,67 @@ def rate_for(model: str, provider: str, ts: str | None = None,
     (uncached input + cache read + cache write), the same sum the cost uses.
     """
     return _resolve_price(model, provider, ts, tokens_in)
+
+
+#: Version of the price resolution code above (``_resolve_price`` and what it calls). Bump it when a
+#: change of that code (not of a table: tables are part of ``price_fingerprint``) can change a price,
+#: so every stored cost is re-priced at the next start.
+PRICING_LOGIC_VERSION = 1
+
+
+def _first_match(table: dict, model: str):
+    """``[key, value]`` of the first substring key of *table* in *model* (FIRST match wins), or None."""
+    for key, val in table.items():
+        if key in model:
+            return [key, val]
+    return None
+
+
+def price_fingerprint(model: str, provider: str) -> str:
+    """Hash of everything that fixes the price of *(provider, model)* calls, manual overrides apart.
+
+    It holds what ``_resolve_price`` can read for this pair: the dated cache histories of the keys it
+    tries (``autopricing.lookup_item``, empty when autopricing is off), the static entries the model
+    matches (PRICING with its PRICING_HISTORY, STATIC_OVERRIDES, OPENCODE_PRICING, the DeepSeek direct
+    table and peak rules for providers that use them), the free-name rule and
+    ``PRICING_LOGIC_VERSION``. Two equal fingerprints = the same cost for every call of the pair, so
+    stored costs only need re-pricing when it changes (``store.reprice_changed``). Overrides are
+    handled apart (``store.apply_overrides``).
+    """
+    from monitok import autopricing  # lazy: autopricing imports this module
+
+    model = model or ""
+    prov = str(provider).lower()
+    if prov == "opencode":
+        keys: tuple[str, ...] = (f"opencode/{model}",)
+    elif prov == "nous":
+        keys = (f"nous/{model}",)
+    elif prov == "openrouter":
+        keys = (model,)
+    elif prov in _DIRECT_PROVIDERS:
+        keys = _direct_keys(prov, model)
+    else:
+        keys = ()
+    cached = []
+    if autopricing.ENABLED:
+        for key in keys:
+            item = autopricing.lookup_item(key)
+            cached.append(None if item is None else [[d.isoformat() for d in item[0]], item[1]])
+    parts: dict = {
+        "logic": PRICING_LOGIC_VERSION, "provider": prov, "autopricing": bool(autopricing.ENABLED),
+        "cached": cached, "free": _is_free_name(model),
+    }
+    if prov == "opencode":
+        parts["opencode"] = _first_match(OPENCODE_PRICING, model)
+    else:
+        static = _first_match(PRICING, model)
+        parts["static"] = static
+        parts["history"] = PRICING_HISTORY.get(static[0]) if static else None
+        parts["tiers"] = _first_match(STATIC_OVERRIDES, model)
+        if prov == "deepseek":
+            parts["deepseek"] = _first_match(_DEEPSEEK_DIRECT, model)
+    if prov in ("opencode", "deepseek"):
+        parts["peak"] = [_DEEPSEEK_PEAK_WINDOWS, _DEEPSEEK_PEAK_FROM.isoformat(),
+                         [p for p in _DEEPSEEK_PEAK_MODELS if p in model], _CHINA_HOLIDAYS]
+    raw = json.dumps(parts, sort_keys=True, default=repr, separators=(",", ":"))
+    return hashlib.sha1(raw.encode()).hexdigest()

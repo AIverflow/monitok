@@ -7,6 +7,7 @@ minimal ``__main__.py`` from the first version::
     python -m monitok parse --file <path> [--limit <n>]
     python -m monitok cli ...                    # Rich CLI
     python -m monitok reindex                    # rebuild the SQLite request index from the logs
+    python -m monitok reprice                    # re-price every stored request with the current prices
 
 Pattern follows hermes-analytics ``main.py`` (sys.path
 handling + argparse dispatch). The ``cli`` subcommand is intercepted BEFORE
@@ -58,6 +59,21 @@ def cmd_reindex() -> int:
     return 0
 
 
+def cmd_reprice() -> int:
+    """Catch the index up with the logs (rebuilt if its parser version is old), then re-price every stored
+    row with the current price tables and overrides (``actual`` keeps its cost)."""
+    import time
+
+    from monitok import db, pricing, store
+
+    t0 = time.monotonic()
+    store.ingest()
+    with pricing.overrides_snapshot():
+        rows = store.reprice_changed(full=True)
+    print(f"repriced {db.DB_FILE}: {rows} records changed in {time.monotonic() - t0:.1f}s")
+    return 0
+
+
 def cmd_cli(argv: list[str]) -> int:
     """Delegate the raw remainder to cli.main (Rich dashboard)."""
     from monitok.cli import main as cli_main
@@ -78,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="python -m monitok",
-        description="Monitok — serve, parse, reindex, cli",
+        description="Monitok — serve, parse, reindex, reprice, cli",
     )
     parser.add_argument("--version", action="version", version=f"monitok {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -94,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("reindex", help="Rebuild the SQLite request index from the capture logs")
     p.set_defaults(func=cmd_reindex)
 
+    p = sub.add_parser("reprice", help="Re-price every stored request with the current prices (actual charges keep their cost)")
+    p.set_defaults(func=cmd_reprice)
+
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -102,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_parse(args.file, args.limit)
     if args.command == "reindex":
         return cmd_reindex()
+    if args.command == "reprice":
+        return cmd_reprice()
     return 2
 
 
