@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from typing import Callable
 
 from monitok import config
@@ -76,14 +77,39 @@ def schema_version(conn: sqlite3.Connection) -> int:
 
 
 def migrate(conn: sqlite3.Connection) -> int:
-    """Apply missing migrations; return how many ran (0 = already current)."""
+    """Apply missing migrations; return how many ran (0 = already current).
+
+    Each step re-reads the version under ``BEGIN IMMEDIATE``, so a process opening the same file at the same
+    time skips the steps the other one already applied."""
     ran = 0
     for version in range(schema_version(conn) + 1, SCHEMA_VERSION + 1):
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if schema_version(conn) >= version:
+                continue
             _MIGRATIONS[version - 1](conn)
             set_meta(conn, "schema_version", str(version))
         ran += 1
     return ran
+
+
+#: Seconds a write waits for another process's lock (busy_timeout) before failing.
+BUSY_TIMEOUT_S = 10.0
+
+
+def _set_wal(conn: sqlite3.Connection) -> None:
+    """Switch the file to WAL. The pragma ignores busy_timeout while another process writes, so retry it
+    for up to BUSY_TIMEOUT_S; a file already in WAL needs no switch."""
+    deadline = time.monotonic() + BUSY_TIMEOUT_S
+    while True:
+        try:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
 
 
 def connect() -> sqlite3.Connection:
@@ -93,8 +119,8 @@ def connect() -> sqlite3.Connection:
         parent = os.path.dirname(DB_FILE)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        conn = sqlite3.connect(DB_FILE, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = sqlite3.connect(DB_FILE, check_same_thread=False, timeout=BUSY_TIMEOUT_S)
+        _set_wal(conn)
         conn.execute("PRAGMA synchronous=NORMAL")
         migrate(conn)
         _conn = conn

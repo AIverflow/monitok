@@ -262,3 +262,44 @@ def test_records_where_is_a_filtered_records_since(logs):
     start = datetime(2026, 10, 1, 10, 0, 1)
     want = [r for r in store.records_since(start) if r["app"] == "z"]
     assert store.records_where(start, "app = ?", ("z",)) == want and len(want) == 3
+
+
+def _race_worker(log_dir: str, barrier, full_every: int, out) -> None:
+    try:
+        barrier.wait(10)
+        for i in range(4):
+            if full_every and i % full_every == 0:
+                store.reindex(log_dir)
+            else:
+                store.ingest(log_dir)
+        out.put(None)
+    except BaseException:  # noqa: BLE001 - reported to the parent
+        import traceback
+        out.put(traceback.format_exc())
+
+
+@pytest.mark.parametrize("full_every", [0, 2])
+def test_concurrent_ingest_two_processes(logs, full_every):
+    import multiprocessing as mp
+    total = 0
+    for d in range(1, 7):
+        n = 300 + d
+        _write(logs / f"2026-10-0{d}.jsonl", [_line(f"2026-10-0{d}T10:{i // 60:02d}:{i % 60:02d}+00:00")
+                                               for i in range(n)])
+        total += n
+    db.close()  # fork with no SQLite handle open
+    ctx = mp.get_context("fork")
+    barrier, out = ctx.Barrier(2), ctx.Queue()
+    procs = [ctx.Process(target=_race_worker, args=(str(logs), barrier, full_every if k else 0, out))
+             for k in range(2)]
+    for p in procs:
+        p.start()
+    errors = [out.get(timeout=60) for _ in procs]
+    for p in procs:
+        p.join(30)
+    assert errors == [None, None]
+    store.ingest(str(logs))
+    conn = db.connect()
+    assert conn.execute("SELECT COUNT(*) FROM records").fetchone()[0] == total
+    assert conn.execute("SELECT COUNT(*) FROM (SELECT day, seq FROM records GROUP BY day, seq "
+                        "HAVING COUNT(*) > 1)").fetchone()[0] == 0

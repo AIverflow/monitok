@@ -148,9 +148,14 @@ def _fp(head: bytes, tail: bytes) -> str:
     return hashlib.sha1(head).hexdigest() + hashlib.sha1(tail).hexdigest()
 
 
-def _clear(conn: sqlite3.Connection) -> None:
+def _clear(conn: sqlite3.Connection, only_if_stale: bool = False) -> None:
+    """Empty the index. *only_if_stale*: inside the write lock, do nothing if another process already
+    rebuilt it for this parser version."""
     global _generation
     with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if only_if_stale and db.get_meta(conn, "parser_version") == str(parser_mitm.PARSER_VERSION):
+            return
         conn.execute("DELETE FROM records")
         conn.execute("DELETE FROM days")
         conn.execute("DELETE FROM meta WHERE key = ?", (_META_OV_SEEN,))
@@ -158,8 +163,16 @@ def _clear(conn: sqlite3.Connection) -> None:
     _generation += 1
 
 
+def _cursor_of(conn: sqlite3.Connection, day: str) -> tuple | None:
+    """The stored (byte_offset, fp) of *day*, None when the day is not indexed."""
+    return conn.execute("SELECT byte_offset, fp FROM days WHERE day = ?", (day,)).fetchone()
+
+
 def _plan(conn: sqlite3.Connection, paths: list[str]) -> tuple[list[tuple], list[tuple], list[tuple]]:
-    """Sort day files into (full parses, tail parses, fact-only updates); see the module rules."""
+    """Sort day files into (full parses, tail parses, fact-only updates); see the module rules.
+
+    Full and tail entries end with the day's cursor as read here ((byte_offset, fp) or None); ``_write_day``
+    writes only if it is still the same inside its write lock."""
     known = {d: (off, size, mtime, gz, fp) for d, off, size, mtime, gz, fp in
              conn.execute("SELECT day, byte_offset, size, mtime, gz, fp FROM days")}
     full, tail, touch = [], [], []
@@ -172,7 +185,7 @@ def _plan(conn: sqlite3.Connection, paths: list[str]) -> tuple[list[tuple], list
             continue
         facts = (st.st_size, st.st_mtime, int(gz))
         if day not in known:
-            full.append((day, path, facts, False))
+            full.append((day, path, facts, False, None))
             continue
         off, size, mtime, was_gz, fp = known[day]
         same_facts = (size, mtime, was_gz) == facts
@@ -184,21 +197,28 @@ def _plan(conn: sqlite3.Connection, paths: list[str]) -> tuple[list[tuple], list
             logger.warning("store: %s not read: %s", path, exc)
             continue
         if length < off or now_fp != fp:
-            full.append((day, path, facts, True))
+            full.append((day, path, facts, True, (off, fp)))
         elif same_facts:
             continue
         elif length == off:
             touch.append((day, facts))
         else:
-            tail.append((day, path, facts, off))
+            tail.append((day, path, facts, off, (off, fp)))
     return full, tail, touch
 
 
 def _write_day(conn: sqlite3.Connection, day: str, path: str, records: list[dict], extras: list, cursor: int,
-               facts: tuple, start_seq: int | None = None, replace: bool = False) -> None:
+               facts: tuple, planned: tuple | None, start_seq: int | None = None, replace: bool = False) -> bool:
+    """Write one day in one ``BEGIN IMMEDIATE`` transaction; False (nothing written) when the day's cursor
+    changed since *planned* was read: another process (dashboard, CLI) indexed it first, the next ingest
+    resumes from its cursor."""
     global _generation
     fp = _scan(path, bool(facts[2]), cursor)[1]
     with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = _cursor_of(conn, day)
+        if (tuple(now) if now else None) != planned:
+            return False
         if replace:
             conn.execute("DELETE FROM records WHERE day = ?", (day,))
             start_seq = 0
@@ -212,6 +232,7 @@ def _write_day(conn: sqlite3.Connection, day: str, path: str, records: list[dict
                      "mtime = excluded.mtime, gz = excluded.gz, fp = excluded.fp", (day, cursor, *facts, fp))
     if records or replace:
         _generation += 1
+    return True
 
 
 _READ_ERRORS = (OSError, EOFError, zlib.error)
@@ -248,30 +269,35 @@ def ingest(log_dir: str | None = None, full: bool = False) -> int:
     """
     log_dir = LOG_DIR if log_dir is None else log_dir
     conn = db.connect()
-    if full or db.get_meta(conn, "parser_version") != str(parser_mitm.PARSER_VERSION):
+    if full:
         _clear(conn)
+    elif db.get_meta(conn, "parser_version") != str(parser_mitm.PARSER_VERSION):
+        _clear(conn, only_if_stale=True)
     full_days, tail_days, touch = _plan(conn, logfiles.list_logs(log_dir))
     parsed_full: list[tuple | None] = []
     if full_days:
         db.close()  # no SQLite handle across the fork in parse_many
-        parsed_full = _parse_full([p for _, p, _, _ in full_days])
+        parsed_full = _parse_full([p for _, p, _, _, _ in full_days])
         conn = db.connect()
     added = 0
-    for (day, path, facts, replace), parsed in zip(full_days, parsed_full):
+    for (day, path, facts, replace, planned), parsed in zip(full_days, parsed_full):
         if parsed is None:
             continue
         records, cursor, extras = parsed
         try:
-            _write_day(conn, day, path, records, extras, cursor, facts, start_seq=0, replace=replace)
+            if not _write_day(conn, day, path, records, extras, cursor, facts, planned, start_seq=0,
+                              replace=replace):
+                continue
         except _READ_ERRORS as exc:
             logger.warning("store: %s not read, day skipped: %s", path, exc)
             continue
         added += len(records)
-    for day, path, facts, off in tail_days:
+    for day, path, facts, off, planned in tail_days:
         extras: list = []
         try:
             records, cursor = parser_mitm.parse(path, off, extras)
-            _write_day(conn, day, path, records, extras, cursor, facts)
+            if not _write_day(conn, day, path, records, extras, cursor, facts, planned):
+                continue
         except _READ_ERRORS as exc:
             logger.warning("store: %s not read, day skipped: %s", path, exc)
             continue
@@ -296,15 +322,16 @@ def insert_records(records: list[dict], day: str | None = None) -> None:
     global _generation
     conn = db.connect()
     next_line: dict[str, int] = {}
-    rows = []
-    for r in records:
-        d = day or r["ts"][:10]
-        if d not in next_line:
-            next_line[d] = conn.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM records WHERE day = ?",
-                                        (d,)).fetchone()[0]
-        rows.append(_row(d, next_line[d], r, None))
-        next_line[d] += 1
     with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = []
+        for r in records:
+            d = day or r["ts"][:10]
+            if d not in next_line:
+                next_line[d] = conn.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM records WHERE day = ?",
+                                            (d,)).fetchone()[0]
+            rows.append(_row(d, next_line[d], r, None))
+            next_line[d] += 1
         conn.executemany(_INSERT, rows)
     _generation += 1
 
@@ -449,15 +476,28 @@ def reprice_unpriced() -> int:
     """Re-price the ``unpriced`` rows of each (provider, model) whose newest unpriced row now gets a
     price; pairs still without a price are not touched. Returns the number of rows changed."""
     conn = db.connect()
+    global _generation
+    # One scan of the unpriced rows (no index on the label; one query per pair was a full scan each).
+    groups: dict[tuple, list[dict]] = {}
+    for row in conn.execute(f"SELECT {', '.join(_REPRICE_COLS)} FROM records WHERE price_label = ? "
+                            "ORDER BY ts_epoch, day, seq", (parser_mitm.PRICE_UNPRICED,)):
+        r = dict(zip(_REPRICE_COLS, row))
+        groups.setdefault((r["provider"], r["model"]), []).append(r)
     n = 0
-    pairs = conn.execute("SELECT DISTINCT provider, model FROM records WHERE price_label = ?",
-                         (parser_mitm.PRICE_UNPRICED,)).fetchall()
-    for provider, model in pairs:
-        row = conn.execute(f"SELECT {', '.join(_REPRICE_COLS)} FROM records WHERE provider = ? AND model = ? "
-                           "AND price_label = ? ORDER BY ts_epoch DESC, day DESC, seq DESC LIMIT 1",
-                           (provider, model, parser_mitm.PRICE_UNPRICED)).fetchone()
-        if not parser_mitm.reprice(dict(zip(_REPRICE_COLS, row))):
+    updates: list[tuple] = []
+    for rows in groups.values():
+        if not parser_mitm.reprice(dict(rows[-1])):
             continue
-        n += _reprice_rows(conn, "provider = ? AND model = ? AND price_label = ?",
-                           [provider, model, parser_mitm.PRICE_UNPRICED])
+        for r in rows:
+            before = tuple(r[c] for c in _PRICE_COLS)
+            if parser_mitm.reprice(r):
+                n += 1
+            after = tuple(r[c] for c in _PRICE_COLS)
+            if after != before:
+                updates.append((*after, r["day"], r["seq"]))
+    for i in range(0, len(updates), _BATCH):
+        with conn:
+            conn.executemany(_UPDATE, updates[i:i + _BATCH])
+    if updates:
+        _generation += 1
     return n
