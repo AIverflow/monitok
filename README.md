@@ -146,9 +146,9 @@ monitok cli --period day
 
 Sample data: made-up volumes, real public model names.
 
-**Scope: KPIs, where the money goes, spend by app and model**
+**Scope: where the money goes, spend by app, provider and model, traffic and tokens over time**
 
-![Scope page: KPI cards, Where it goes flow, Spend by app and model](docs/media/1-scope-overview.png)
+![Scope page: Where it goes flow, Spend by app x provider x model, requests and cost over time, tokens](docs/media/1-scope-overview.png)
 
 **Scope: health and value studio, usage scorecard**
 

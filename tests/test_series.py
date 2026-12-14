@@ -120,14 +120,29 @@ def test_empty_period_has_empty_series():
     assert resp["periods"]["day"]["series"] == {"cols": list(SERIES_COLS), "rows": []}
 
 
-def test_server_series_param(dashboard_server):
+def test_server_series_param(dashboard_server, monkeypatch):
     from tests.test_server import _capture_line, _request
 
-    now = datetime.now(timezone.utc) - timedelta(seconds=30)  # clear of the exclusive window end
+    from monitok import server
+    from monitok.aggregator import calendar_window
+
+    # Frozen Wednesday noon (UTC): the week window then always holds 5 hourly slots,
+    # whatever weekday or hour the suite runs at (a real clock breaks this on Mondays).
+    now = datetime(2026, 11, 18, 12, 0, 0)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.replace(tzinfo=timezone.utc).astimezone(tz) if tz else now
+
+    monkeypatch.setattr(server, "datetime", _FrozenDatetime)
+    window = calendar_window("week", 0, now)
+    assert window is not None
+    start = window[0]
     lines = []
-    for hours in (0.1, 0.2, 3, 5, 30):
+    for k in range(1, 6):
+        ts = (start + timedelta(hours=2 * k)).strftime("%Y-%m-%dT%H:%M:%S")
         for app in ("a1", "a2"):
-            ts = (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S")
             lines.append((ts[:10], _capture_line(ts, app=app)))
     files: dict[str, str] = {}
     for day, line in lines:

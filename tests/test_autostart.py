@@ -39,8 +39,17 @@ exit 0
     "python3": f'''#!/bin/bash
 if [ "$1" = -c ]; then exec {sys.executable} "$@"; fi
 echo "python3 $*" >> "$FAKE/calls"
+# serve_stays: `serve` keeps running long enough to beat start.sh's pid check (no race)
+if [ -e "$FAKE/serve_stays" ] && [ "$*" = "-m monitok serve" ]; then
+  exec {sys.executable} -c "import time; time.sleep(5)"
+fi
 ''',
-    "curl": '#!/bin/bash\nexit 0\n',
+    "curl": r'''#!/bin/bash
+if [ -e "$FAKE/serve_stays" ]; then
+  for _ in $(seq 1 200); do grep -q "python3 -m monitok serve" "$FAKE/calls" 2>/dev/null && break; done
+fi
+exit 0
+''',
     "ss": "#!/bin/bash\nexit 0\n",
     "sleep": "#!/bin/bash\nexit 0\n",
     "tail": '#!/bin/bash\necho "tail $*" >> "$FAKE/calls"\n',
@@ -146,6 +155,7 @@ def test_enabled_stop_uses_systemctl(clone):
 
 
 def test_not_enabled_start_runs_python_itself(clone):
+    (clone.fake / "serve_stays").write_text("")
     r = clone.run("start")
     assert r.returncode == 0, r.stderr
     assert any(c.startswith("python3 -m monitok serve") for c in clone.calls())
